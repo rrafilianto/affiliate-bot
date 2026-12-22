@@ -1,0 +1,262 @@
+import OpenAI from 'openai';
+import { getEnv } from '../config/env.js';
+import type {
+  BotSettings,
+  CaptionStyle,
+  ExtractedProduct,
+  GeneratedCaptions,
+  LinkMode,
+} from '../types/index.js';
+import { calculateDiscountPercent, formatRupiah } from '../telegram/parsers.js';
+
+let openaiClient: OpenAI | null = null;
+
+function getAIClient(): OpenAI {
+  if (openaiClient) return openaiClient;
+  const env = getEnv();
+  openaiClient = new OpenAI({
+    baseURL: env.NINEROUTER_BASE_URL,
+    apiKey: env.NINEROUTER_API_KEY,
+  });
+  return openaiClient;
+}
+
+function parseJsonFromModel<T>(raw: string): T {
+  const trimmed = raw.trim();
+  // Strip optional markdown code fences
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) {
+    throw new Error(`Respons AI bukan JSON valid: ${trimmed.slice(0, 200)}`);
+  }
+  return JSON.parse(candidate.slice(start, end + 1)) as T;
+}
+
+function toNullableInt(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return Math.round(val);
+  }
+  if (typeof val === 'string') {
+    const digits = val.replace(/[^\d]/g, '');
+    if (!digits) return null;
+    const n = Number(digits);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Uses 9Router Vision model to inspect a Shopee screenshot or product image
+ * and extract product name, original price, promo price, discount %, and category.
+ */
+export async function extractProductFromImage(
+  imageBuffer: Buffer,
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
+  manualNotes?: string,
+): Promise<ExtractedProduct> {
+  const env = getEnv();
+  const client = getAIClient();
+  const base64 = imageBuffer.toString('base64');
+
+  const systemPrompt = [
+    'Kamu adalah asisten ekstraksi data produk Shopee Indonesia.',
+    'Analisis gambar (bisa berupa screenshot halaman produk Shopee atau foto produk saja) dan catatan teks user jika ada.',
+    'Kembalikan HANYA JSON valid tanpa teks tambahan dengan struktur persis:',
+    '{',
+    '  "product_name": "nama produk ringkas & jelas maksimal 90 karakter",',
+    '  "original_price": 250000 atau null (harga coret sebelum diskon dalam rupiah angka bulat),',
+    '  "promo_price": 129000 atau null (harga jual aktif saat ini dalam rupiah angka bulat),',
+    '  "discount_percent": 48 atau null (angka bulat 1-99 jika ada diskon),',
+    '  "category": "kategori singkat seperti Gadget / Skincare / Rumah Tangga / Fashion / Makanan / Lainnya",',
+    '  "is_screenshot": true atau false (true jika ini screenshot aplikasi Shopee/HP yang ada UI layar HP)',
+    '}',
+    'Aturan penting:',
+    '- Jika hanya ada 1 harga tanpa harga coret, masukkan ke promo_price dan biarkan original_price = null.',
+    '- Jika tidak ada harga terlihat di gambar maupun teks, isi original_price = null dan promo_price = null.',
+    '- Jangan mengarang harga jika tidak terlihat.',
+  ].join('\n');
+
+  const userText = manualNotes
+    ? `Ekstrak informasi produk dari gambar ini. Catatan tambahan dari user: "${manualNotes}"`
+    : 'Ekstrak informasi produk dari gambar ini.';
+
+  const response = await client.chat.completions.create({
+    model: env.NINEROUTER_VISION_MODEL,
+    temperature: 0.1,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: userText },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${mimeType};base64,${base64}`,
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const content = response.choices[0]?.message?.content ?? '';
+  const parsed = parseJsonFromModel<{
+    product_name?: string;
+    original_price?: unknown;
+    promo_price?: unknown;
+    discount_percent?: unknown;
+    category?: string | null;
+    is_screenshot?: boolean;
+  }>(content);
+
+  let originalPrice = toNullableInt(parsed.original_price);
+  let promoPrice = toNullableInt(parsed.promo_price);
+
+  if (originalPrice && promoPrice && originalPrice < promoPrice) {
+    [originalPrice, promoPrice] = [promoPrice, originalPrice];
+  }
+
+  let discountPercent = calculateDiscountPercent(originalPrice, promoPrice);
+  if (discountPercent === null) {
+    const rawPct = toNullableInt(parsed.discount_percent);
+    if (rawPct !== null && rawPct > 0 && rawPct < 100) {
+      discountPercent = rawPct;
+    }
+  }
+
+  return {
+    productName: (parsed.product_name ?? '').trim() || 'Produk Pilihan Shopee',
+    originalPrice,
+    promoPrice,
+    discountPercent,
+    category: parsed.category?.trim() || null,
+    isScreenshot: Boolean(parsed.is_screenshot),
+  };
+}
+
+function fitCaptionWithUrl(caption: string, url: string, maxLen: number): string {
+  const cleanedBody = caption.replaceAll(url, '').trim();
+  const maxBodyLen = Math.max(20, maxLen - url.length - 2);
+  const body =
+    cleanedBody.length > maxBodyLen
+      ? `${cleanedBody.slice(0, maxBodyLen - 1).trim()}…`
+      : cleanedBody;
+  return body ? `${body}\n\n${url}` : url;
+}
+
+export function sanitizeThreadsTopicTag(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  // Threads API forbids '.' and '&' in topic_tag, max 50 chars
+  const cleaned = raw
+    .replace(/[#&.,]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 50);
+  return cleaned || null;
+}
+
+export interface GenerateCaptionInput {
+  productName: string;
+  originalPrice: number | null;
+  promoPrice: number | null;
+  discountPercent: number | null;
+  category: string | null;
+  shopeeUrl: string;
+  captionStyle: CaptionStyle;
+  linkMode: LinkMode;
+  useTopicTag: boolean;
+  settings: BotSettings;
+  extraHint?: string;
+}
+
+/**
+ * Generates Threads caption, X caption, and an optional single Threads topic_tag
+ * using dynamic prompts stored in Supabase bot_settings.
+ */
+export async function generateAffiliateCaptions(
+  input: GenerateCaptionInput,
+): Promise<GeneratedCaptions> {
+  const env = getEnv();
+  const client = getAIClient();
+
+  const styleInstruction =
+    input.settings.caption_prompts?.[input.captionStyle] ??
+    input.settings.caption_prompts?.variatif ??
+    'Tulis caption rekomendasi produk Shopee berbahasa Indonesia yang natural dan menarik.';
+
+  const priceSummary = [
+    input.promoPrice ? `Harga sekarang: ${formatRupiah(input.promoPrice)}` : null,
+    input.originalPrice ? `Harga normal: ${formatRupiah(input.originalPrice)}` : null,
+    input.discountPercent ? `Diskon: ${input.discountPercent}%` : 'Tidak sedang diskon khusus (tetap rekomendasikan secara natural berdasarkan manfaat/value)',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const linkRule =
+    input.linkMode === 'reply'
+      ? 'JANGAN masukkan URL/link di dalam teks caption. Akhiri dengan ajakan halus bahwa link ada di kolom komentar/reply (contoh: "Link-nya saya taruh di komentar ya 👇").'
+      : `Sertakan link Shopee ini secara rapi di bagian akhir caption: ${input.shopeeUrl}`;
+
+  const systemPrompt = [
+    'Kamu adalah copywriter affiliate Shopee untuk media sosial Threads dan X (Twitter) berbahasa Indonesia.',
+    `Gaya yang diminta (${input.captionStyle}): ${styleInstruction}`,
+    '',
+    'Aturan wajib:',
+    `- ${linkRule}`,
+    '- Jangan pakai hashtag (#) di dalam badan teks caption (karena Threads memakai fitur Topic Tag terpisah).',
+    '- Caption Threads: 2-4 kalimat, maksimal 420 karakter, enak dibaca di HP (boleh pakai 1-2 baris kosong & maksimal 2 emoji relevan).',
+    '- Caption X: ringkas, punchy, maksimal 220 karakter (sisakan ruang jika link di caption).',
+    '- topic_tag: 1 kata/frasa singkat bahasa Indonesia tanpa tanda # (contoh: "Rekomendasi Shopee", "Gadget Murah", "Skincare Lokal", "Perlengkapan Rumah") maksimal 30 karakter.',
+    '- Kembalikan HANYA JSON valid dengan format:',
+    '{ "threads": "...", "x": "...", "topic_tag": "..." }',
+  ].join('\n');
+
+  const userPrompt = [
+    `Nama produk: ${input.productName}`,
+    `Kategori: ${input.category ?? 'Umum'}`,
+    `Info harga: ${priceSummary}`,
+    input.extraHint ? `Catatan tambahan: ${input.extraHint}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const response = await client.chat.completions.create({
+    model: env.NINEROUTER_CAPTION_MODEL,
+    temperature: 0.85,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  });
+
+  const content = response.choices[0]?.message?.content ?? '';
+  const parsed = parseJsonFromModel<{
+    threads?: string;
+    x?: string;
+    topic_tag?: string;
+  }>(content);
+
+  let threadsCaption = (parsed.threads ?? '').trim();
+  let xCaption = (parsed.x ?? '').trim();
+
+  // Safety enforcement for link placement without ever cutting off the affiliate URL
+  if (input.linkMode === 'caption') {
+    threadsCaption = fitCaptionWithUrl(threadsCaption, input.shopeeUrl, 495);
+    xCaption = fitCaptionWithUrl(xCaption, input.shopeeUrl, 275);
+  } else {
+    threadsCaption = threadsCaption.replaceAll(input.shopeeUrl, '').trim().slice(0, 495);
+    xCaption = xCaption.replaceAll(input.shopeeUrl, '').trim().slice(0, 275);
+  }
+
+  const rawTag = sanitizeThreadsTopicTag(parsed.topic_tag ?? input.category ?? 'Rekomendasi Shopee');
+
+  return {
+    threads: threadsCaption,
+    x: xCaption,
+    topicTag: rawTag,
+  };
+}

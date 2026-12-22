@@ -1,0 +1,235 @@
+import cron, { type ScheduledTask } from 'node-cron';
+import type { Bot } from 'grammy';
+import { getEnv } from '../config/env.js';
+import { getSettings } from '../db/settings.repo.js';
+import { publishNextFromQueue } from '../services/publish.service.js';
+import { buildMorningDigestHtml, syncInsightsAndBuildReportHtml } from '../services/report.service.js';
+import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
+import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
+import { escapeHtml } from '../telegram/formatters.js';
+
+function hhmmToCron(hhmm: string): string {
+  const [hourStr, minStr] = hhmm.trim().split(':');
+  const hour = Number(hourStr);
+  const min = Number(minStr);
+  if (!Number.isInteger(hour) || !Number.isInteger(min)) {
+    throw new Error(`Jam cron tidak valid: ${hhmm}`);
+  }
+  return `${min} ${hour} * * *`;
+}
+
+function scheduleSignature(settings: {
+  timezone: string;
+  digest_time: string;
+  post_times: string[];
+  report_time: string;
+  schedule_jitter_minutes: number;
+}): string {
+  return JSON.stringify([
+    settings.timezone,
+    settings.digest_time,
+    settings.post_times,
+    settings.report_time,
+    settings.schedule_jitter_minutes,
+  ]);
+}
+
+export class DynamicScheduler {
+  private tasks: ScheduledTask[] = [];
+  private watcherTask: ScheduledTask | null = null;
+  private lastSignature = '';
+  private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor(private readonly bot: Bot) {}
+
+  stopAll(): void {
+    for (const t of this.tasks) {
+      t.stop();
+    }
+    this.tasks = [];
+
+    if (this.watcherTask) {
+      this.watcherTask.stop();
+      this.watcherTask = null;
+    }
+
+    for (const timer of this.pendingTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
+  }
+
+  private stopScheduledJobsOnly(): void {
+    for (const t of this.tasks) {
+      t.stop();
+    }
+    this.tasks = [];
+
+    for (const timer of this.pendingTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
+  }
+
+  async reload(): Promise<void> {
+    this.stopScheduledJobsOnly();
+    const env = getEnv();
+    const settings = await getSettings();
+    const tz = settings.timezone || 'Asia/Jakarta';
+    const jitterMax = Math.max(0, settings.schedule_jitter_minutes || 0);
+    this.lastSignature = scheduleSignature(settings);
+
+    // 1. Morning digest (default 07:30)
+    const digestTask = cron.schedule(
+      hhmmToCron(settings.digest_time),
+      async () => {
+        try {
+          const html = await buildMorningDigestHtml();
+          await this.bot.api.sendMessage(env.TELEGRAM_ADMIN_CHAT_ID, html, {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+          });
+        } catch (err) {
+          console.error('[cron:digest] error:', err);
+        }
+      },
+      { timezone: tz },
+    );
+    this.tasks.push(digestTask);
+
+    // 2. Auto-post slots (default 08:00, 12:00, 19:30) with random jitter
+    for (const slotTime of settings.post_times) {
+      const postTask = cron.schedule(
+        hhmmToCron(slotTime),
+        () => {
+          const jitterMinutes = jitterMax > 0 ? Math.floor(Math.random() * (jitterMax + 1)) : 0;
+          const jitterMs = jitterMinutes * 60 * 1000;
+          console.log(
+            `[cron:post] Slot ${slotTime} terpicu — jitter ${jitterMinutes} menit (${tz})`,
+          );
+
+          const timer = setTimeout(async () => {
+            this.pendingTimers.delete(timer);
+            try {
+              const label =
+                jitterMinutes > 0
+                  ? `Jadwal ${slotTime} (+${jitterMinutes}m)`
+                  : `Jadwal ${slotTime}`;
+              await publishNextFromQueue(this.bot, label);
+            } catch (err) {
+              console.error(`[cron:post:${slotTime}] error:`, err);
+            }
+          }, jitterMs);
+
+          this.pendingTimers.add(timer);
+        },
+        { timezone: tz },
+      );
+      this.tasks.push(postTask);
+    }
+
+    // 3. Daily performance & A/B report (default 21:00)
+    const reportTask = cron.schedule(
+      hhmmToCron(settings.report_time),
+      async () => {
+        try {
+          const html = await syncInsightsAndBuildReportHtml(7);
+          await this.bot.api.sendMessage(env.TELEGRAM_ADMIN_CHAT_ID, html, {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+          });
+        } catch (err) {
+          console.error('[cron:report] error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          await this.bot.api
+            .sendMessage(
+              env.TELEGRAM_ADMIN_CHAT_ID,
+              `❌ Gagal kirim laporan harian:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            )
+            .catch(() => {});
+        }
+      },
+      { timezone: tz },
+    );
+    this.tasks.push(reportTask);
+
+    // 4. Weekly Threads Long-Lived Token auto-refresh (every Monday 03:00)
+    const tokenTask = cron.schedule(
+      '0 3 * * 1',
+      async () => {
+        try {
+          const res = await refreshThreadsLongLivedToken();
+          if (res.refreshed) {
+            await this.bot.api.sendMessage(
+              env.TELEGRAM_ADMIN_CHAT_ID,
+              `🔑 <b>Threads Access Token berhasil di-refresh otomatis!</b>\nBerlaku sampai: <code>${escapeHtml(res.expiresAt ?? '-')}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          } else {
+            console.log(`[cron:token] Skip refresh: ${res.reason}`);
+          }
+        } catch (err) {
+          console.error('[cron:token] error:', err);
+          const msg = err instanceof Error ? err.message : String(err);
+          await this.bot.api
+            .sendMessage(
+              env.TELEGRAM_ADMIN_CHAT_ID,
+              `⚠️ <b>Gagal auto-refresh Threads Token!</b>\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            )
+            .catch(() => {});
+        }
+      },
+      { timezone: tz },
+    );
+    this.tasks.push(tokenTask);
+
+    // 5. Weekly auto-cleanup for hanging drafts (>24h) & old posted Storage PNGs (>14d) (every Sunday 03:30)
+    const cleanupTask = cron.schedule(
+      '30 3 * * 0',
+      async () => {
+        try {
+          const result = await runAutoCleanup();
+          const hasActivity =
+            result.deletedDrafts > 0 ||
+            result.cleanedCompletedItems > 0 ||
+            result.errors.length > 0;
+          if (hasActivity) {
+            await this.bot.api.sendMessage(
+              env.TELEGRAM_ADMIN_CHAT_ID,
+              formatCleanupSummaryHtml(result, 'Jadwal Mingguan'),
+              { parse_mode: 'HTML' },
+            );
+          } else {
+            console.log('[cron:cleanup] Storage & draft sudah bersih.');
+          }
+        } catch (err) {
+          console.error('[cron:cleanup] error:', err);
+        }
+      },
+      { timezone: tz },
+    );
+    this.tasks.push(cleanupTask);
+
+    // 6. Watch for direct Supabase Table Editor changes to schedule/timezone every 5 minutes
+    if (!this.watcherTask) {
+      this.watcherTask = cron.schedule('*/5 * * * *', async () => {
+        try {
+          const latest = await getSettings();
+          const sig = scheduleSignature(latest);
+          if (sig !== this.lastSignature) {
+            console.log('[scheduler] Perubahan jadwal terdeteksi di Supabase, reload cron…');
+            await this.reload();
+          }
+        } catch (err) {
+          console.warn('[scheduler:watcher] Gagal cek perubahan bot_settings:', err);
+        }
+      });
+    }
+
+    console.log(
+      `[scheduler] Aktif (${tz}): digest=${settings.digest_time}, posts=[${settings.post_times.join(', ')}] (jitter 0-${jitterMax}m), report=${settings.report_time}`,
+    );
+  }
+}

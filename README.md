@@ -1,0 +1,90 @@
+# Shopee Affiliate Bot (Telegram → 9Router AI → Supabase → Threads & X)
+
+Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS menggunakan **PM2** (tanpa perlu website).
+
+## Fitur Utama
+- **Input Fleksibel via Telegram (Whitelist User ID):**
+  - Kirim **1 screenshot Shopee + link** → 9Router Vision otomatis membaca nama produk, harga coret, harga promo, & diskon, lalu bot otomatis men-crop area foto produk.
+  - Kirim **foto produk bersih + link (+ harga opsional)**, misal `https://s.shopee.co.id/xxx 250k 129k`.
+  - Kirim **album 2 gambar** (foto bersih + screenshot harga) sekaligus dengan caption berisi link Shopee.
+  - Dukung produk **diskon maupun non-diskon** (badge otomatis adaptif).
+- **Auto Caption & Auto Banner:**
+  - Caption Threads & X dibuat otomatis oleh **9Router** (`OpenAI-compatible`) menggunakan prompt dinamis di Supabase.
+  - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`):
+    - **Gaya B (Default):** Minimalis / Organik Threads look (`1080×1350`)
+    - **Gaya A (Cadangan / A-B Test):** Kartu Promo lengkap (`1080×1350`)
+  - Upload banner otomatis ke **Supabase Storage** public bucket `banners` (untuk memenuhi syarat public HTTPS `image_url` Threads API).
+- **Eksperimen A/B Lengkap:**
+  - Ganti **Gaya Banner (A/B)**, **Posisi Link (Reply 1 vs Caption)**, **Gaya Caption (`variatif` / `santai` / `to_the_point`)**, dan **Topic Tag (ON/OFF)** langsung dari tombol preview Telegram atau via `/setting`.
+  - Dilengkapi **10 variasi template reply link** anti-spam bawaan di Supabase.
+- **Scheduler Dinamis & Laporan Insights:**
+  - **07:30**: Rangkuman "Best Deal" hari ini + pengingat jika antrean kurang.
+  - **08:00, 12:00, 19:30**: Auto-post dengan **random jitter** (default `0–10` menit agar natural).
+  - **21:00**: Sinkron metrik **Threads Insights API** (`views, likes, replies, reposts, quotes, shares`) + kirim laporan perbandingan A/B & error ke Telegram.
+  - **Mingguan**: Auto-refresh **Threads Long-Lived Token** (Senin 03:00) & **Auto-Cleanup** draft menggantung (>24 jam) serta file Storage post lama (>14 hari) tiap Minggu 03:30.
+- **Siap X (Twitter):** Tinggal isi `X_*` dan ubah `ENABLE_X=true` di `.env` kapan pun siap.
+
+---
+
+## 1. Setup Environment (`.env`)
+
+Salin `.env.example` menjadi `.env` lalu isi nilainya:
+
+```bash
+cp .env.example .env
+```
+
+> **Supabase:** Schema database (`bot_settings`, `queue_items`, `post_logs`, `app_tokens`) dan Storage bucket publik `banners` sudah diterapkan langsung ke project Supabase **`affiliates`** (`https://lmyyljbtwrpahdkaatpp.supabase.co`). Anda cukup mengisi `SUPABASE_SECRET_KEY` (`sb_secret_...`) dari **Project Settings → API Keys → Publishable and secret API keys** di dashboard Supabase *(jangan pakai `sb_publishable_...` karena tabel memakai RLS backend-only)*.
+
+---
+
+## 2. Panduan Ambil Threads API Token (Tanpa Perlu Meta App Review)
+
+Karena bot hanya dipakai untuk **akun Threads Anda sendiri**, cukup gunakan **Development Mode** + **User Token Generator**:
+
+1. Buka [Meta for Developers](https://developers.facebook.com/) → **Create App** → pilih use case **Access the Threads API** → beri nama app.
+2. Di dashboard app, buka **Use cases → Customize (Access the Threads API) → Permissions**, lalu aktifkan 3 permission ini:
+   - `threads_basic`
+   - `threads_content_publish`
+   - `threads_manage_insights`
+3. Buka **App roles → Roles → Add People**, pilih **Threads Tester**, lalu masukkan username akun Threads Anda.
+4. Buka aplikasi/web **Threads** Anda → **Settings → Account → Website permissions → Invitations**, lalu **Accept** undangan tester tersebut.
+5. Kembali ke Meta App Dashboard → **Use cases → Customize (Access the Threads API) → Settings**, scroll ke **User Token Generator** → klik **Generate Token** di samping akun Threads Anda.
+6. Token yang dihasilkan (`THAA...` / `THQ...`) sudah langsung berupa **Long-Lived Token (60 hari)**. Anda bisa verifikasi masa berlakunya di [Access Token Debugger](https://developers.facebook.com/tools/debug/accesstoken/) atau tes via:
+   ```bash
+   curl "https://graph.threads.net/v1.0/me?fields=id,username&access_token=TOKEN_ANDA"
+   ```
+7. Masukkan token tersebut ke `.env` (`THREADS_ACCESS_TOKEN=...`).
+   Saat bot pertama kali berjalan, token otomatis disimpan ke tabel Supabase `app_tokens` dan **di-refresh otomatis setiap minggu** sebelum masa berlaku 60 hari habis.
+
+---
+
+## 3. Menjalankan Lokal & Deploy di VPS (PM2)
+
+```bash
+# Install dependencies
+npm install
+
+# Build TypeScript
+npm run build
+
+# Jalankan test
+npm test
+
+# Jalankan di VPS dengan PM2
+mkdir -p logs
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 logs shopee-affiliate-bot
+```
+
+---
+
+## 4. Perintah Telegram
+- `/help` — Panduan cara input & semua perintah
+- `/antrean` — Lihat daftar antrean aktif
+- `/hapus <id>` — Hapus item dari antrean
+- `/postnow` — Posting 1 item teratas sekarang juga
+- `/report` — Tarik metrik Threads Insights & perbandingan A/B (7 hari)
+- `/cleanup` — Bersihkan draft menggantung (>24 jam) & file Storage post lama (>14 hari) secara manual
+- `/setting` — Lihat & ubah pengaturan dinamis (timezone, jadwal, jitter, banner, link_mode, caption_style, topic_tag, watermark, warna, prompt, template reply)

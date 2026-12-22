@@ -1,0 +1,37 @@
+{
+  "name": "shopee-affiliate-bot",
+  "version": "1.0.0",
+  "description": "Telegram-driven Shopee Affiliate Bot with 9Router AI, dynamic Satori banners, Supabase queue, and Threads/X auto-posting",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@fontsource/plus-jakarta-sans": "^5.1.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "@supabase/supabase-js": "2.121.0",
+    "dotenv": "^16.4.7",
+    "grammy": "^1.35.0",
+    "node-cron": "^3.0.3",
+    "openai": "^4.89.0",
+    "satori": "^0.12.1",
+    "sharp": "^0.33.5",
+    "twitter-api-v2": "1.31.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

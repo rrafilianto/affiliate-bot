@@ -1,0 +1,298 @@
+import { getEnv } from '../config/env.js';
+import { getAppToken, upsertAppToken } from '../db/tokens.repo.js';
+import { pickRandomReplyText } from '../db/settings.repo.js';
+import { sanitizeThreadsTopicTag } from '../services/ai.service.js';
+import type { BotSettings, PostMetrics, PublishResult, QueueItem } from '../types/index.js';
+import type { SocialPublisher } from './publisher.interface.js';
+
+const THREADS_ROOT_BASE = 'https://graph.threads.net';
+const THREADS_API_BASE = `${THREADS_ROOT_BASE}/v1.0`;
+
+interface ThreadsErrorPayload {
+  error?: {
+    message?: string;
+    type?: string;
+    code?: number;
+    error_subcode?: number;
+  };
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function threadsFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`Threads API HTTP ${res.status}: ${text.slice(0, 300)}`);
+  }
+
+  if (!res.ok) {
+    const errPayload = json as ThreadsErrorPayload;
+    const msg = errPayload.error?.message ?? text.slice(0, 300);
+    throw new Error(`Threads API error (${res.status}): ${msg}`);
+  }
+  return json as T;
+}
+
+/**
+ * Resolves the active Threads access token and user ID from Supabase app_tokens,
+ * falling back to .env THREADS_ACCESS_TOKEN (and seeding app_tokens on first use).
+ */
+export async function resolveThreadsCredentials(): Promise<{
+  accessToken: string;
+  userId: string;
+  expiresAt: string | null;
+}> {
+  const env = getEnv();
+  const dbToken = await getAppToken('threads');
+
+  const dbTokenExpired =
+    Boolean(dbToken?.expires_at) && new Date(dbToken!.expires_at!).getTime() <= Date.now();
+  const useFreshEnvOverride =
+    dbTokenExpired && Boolean(env.THREADS_ACCESS_TOKEN) && env.THREADS_ACCESS_TOKEN !== dbToken?.access_token;
+
+  const accessToken = useFreshEnvOverride
+    ? env.THREADS_ACCESS_TOKEN
+    : dbToken?.access_token || env.THREADS_ACCESS_TOKEN;
+  let userId = dbToken?.user_id || env.THREADS_USER_ID || '';
+  const expiresAt = useFreshEnvOverride ? null : (dbToken?.expires_at ?? null);
+
+  if (!accessToken) {
+    throw new Error(
+      'THREADS_ACCESS_TOKEN belum diisi di .env maupun di Supabase app_tokens. Ikuti panduan setup Threads API di README.md.',
+    );
+  }
+
+  if (!userId) {
+    const meUrl = new URL(`${THREADS_API_BASE}/me`);
+    meUrl.searchParams.set('fields', 'id,username');
+    meUrl.searchParams.set('access_token', accessToken);
+    const me = await threadsFetch<{ id: string; username?: string }>(meUrl.toString());
+    userId = me.id;
+  }
+
+  // Persist initial or updated env token into app_tokens
+  if (!dbToken || useFreshEnvOverride) {
+    const defaultExpiry = new Date(Date.now() + 55 * 24 * 60 * 60 * 1000).toISOString();
+    await upsertAppToken({
+      provider: 'threads',
+      user_id: userId,
+      access_token: accessToken,
+      expires_at: defaultExpiry,
+    });
+  }
+
+  return { accessToken, userId, expiresAt };
+}
+
+/**
+ * Refreshes the Threads Long-Lived Access Token (valid 60 days) and stores it in Supabase.
+ */
+export async function refreshThreadsLongLivedToken(): Promise<{
+  refreshed: boolean;
+  expiresAt?: string;
+  reason?: string;
+}> {
+  const env = getEnv();
+  if (!env.ENABLE_THREADS) {
+    return { refreshed: false, reason: 'Threads disabled' };
+  }
+
+  const dbToken = await getAppToken('threads');
+  const currentToken = dbToken?.access_token || env.THREADS_ACCESS_TOKEN;
+  if (!currentToken) {
+    return { refreshed: false, reason: 'Token Threads belum tersedia' };
+  }
+
+  // Only refresh if expiring within 20 days (or expires_at unknown)
+  if (dbToken?.expires_at) {
+    const msLeft = new Date(dbToken.expires_at).getTime() - Date.now();
+    const daysLeft = msLeft / (1000 * 60 * 60 * 24);
+    if (daysLeft > 20) {
+      return { refreshed: false, reason: `Masih berlaku ${Math.floor(daysLeft)} hari` };
+    }
+  }
+
+  const refreshUrl = new URL(`${THREADS_ROOT_BASE}/refresh_access_token`);
+  refreshUrl.searchParams.set('grant_type', 'th_refresh_token');
+  refreshUrl.searchParams.set('access_token', currentToken);
+
+  const data = await threadsFetch<{
+    access_token: string;
+    token_type: string;
+    expires_in: number;
+  }>(refreshUrl.toString());
+
+  const newExpiresAt = new Date(Date.now() + data.expires_in * 1000).toISOString();
+
+  await upsertAppToken({
+    provider: 'threads',
+    user_id: dbToken?.user_id || env.THREADS_USER_ID || null,
+    access_token: data.access_token,
+    expires_at: newExpiresAt,
+  });
+
+  return { refreshed: true, expiresAt: newExpiresAt };
+}
+
+async function waitForContainerReady(containerId: string, accessToken: string): Promise<void> {
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const statusUrl = new URL(`${THREADS_API_BASE}/${containerId}`);
+    statusUrl.searchParams.set('fields', 'status,error_message');
+    statusUrl.searchParams.set('access_token', accessToken);
+
+    const statusRes = await threadsFetch<{
+      status?: 'IN_PROGRESS' | 'FINISHED' | 'PUBLISHED' | 'ERROR' | 'EXPIRED';
+      error_message?: string;
+    }>(statusUrl.toString());
+
+    if (statusRes.status === 'FINISHED' || statusRes.status === 'PUBLISHED') {
+      return;
+    }
+    if (statusRes.status === 'ERROR' || statusRes.status === 'EXPIRED') {
+      throw new Error(
+        `Threads media container gagal (${statusRes.status}): ${statusRes.error_message ?? 'unknown'}`,
+      );
+    }
+    await sleep(2000);
+  }
+  throw new Error('Timeout menunggu Threads media container siap dipublish');
+}
+
+async function publishContainer(
+  userId: string,
+  creationId: string,
+  accessToken: string,
+): Promise<string> {
+  const body = new URLSearchParams({
+    creation_id: creationId,
+    access_token: accessToken,
+  });
+  const res = await threadsFetch<{ id: string }>(
+    `${THREADS_API_BASE}/${userId}/threads_publish`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    },
+  );
+  return res.id;
+}
+
+export async function fetchThreadsPostInsights(postId: string): Promise<PostMetrics> {
+  const { accessToken } = await resolveThreadsCredentials();
+  const url = new URL(`${THREADS_API_BASE}/${postId}/insights`);
+  url.searchParams.set('metric', 'views,likes,replies,reposts,quotes,shares');
+  url.searchParams.set('access_token', accessToken);
+
+  const res = await threadsFetch<{
+    data: Array<{
+      name: string;
+      values?: Array<{ value?: number }>;
+    }>;
+  }>(url.toString());
+
+  const metrics: PostMetrics = {};
+  for (const entry of res.data ?? []) {
+    const value = entry.values?.[0]?.value;
+    if (typeof value === 'number') {
+      if (entry.name === 'views') metrics.views = value;
+      else if (entry.name === 'likes') metrics.likes = value;
+      else if (entry.name === 'replies') metrics.replies = value;
+      else if (entry.name === 'reposts') metrics.reposts = value;
+      else if (entry.name === 'quotes') metrics.quotes = value;
+      else if (entry.name === 'shares') metrics.shares = value;
+    }
+  }
+  return metrics;
+}
+
+export class ThreadsPublisher implements SocialPublisher {
+  readonly platform = 'threads' as const;
+
+  isEnabled(): boolean {
+    const env = getEnv();
+    return env.ENABLE_THREADS;
+  }
+
+  async publish(item: QueueItem, settings: BotSettings): Promise<PublishResult> {
+    const { accessToken, userId } = await resolveThreadsCredentials();
+
+    // 1. Create IMAGE media container
+    const params = new URLSearchParams({
+      media_type: 'IMAGE',
+      image_url: item.banner_public_url,
+      text: item.caption_threads,
+      access_token: accessToken,
+    });
+
+    const safeTopicTag = item.use_topic_tag ? sanitizeThreadsTopicTag(item.topic_tag) : null;
+    if (safeTopicTag) {
+      params.set('topic_tag', safeTopicTag);
+    }
+
+    const createRes = await threadsFetch<{ id: string }>(
+      `${THREADS_API_BASE}/${userId}/threads`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      },
+    );
+
+    // 2. Wait until Threads finishes downloading & processing the banner image
+    await waitForContainerReady(createRes.id, accessToken);
+
+    // 3. Publish main post
+    const postId = await publishContainer(userId, createRes.id, accessToken);
+
+    // Fetch permalink if available
+    let postUrl: string | null = null;
+    try {
+      const linkUrl = new URL(`${THREADS_API_BASE}/${postId}`);
+      linkUrl.searchParams.set('fields', 'permalink');
+      linkUrl.searchParams.set('access_token', accessToken);
+      const linkRes = await threadsFetch<{ permalink?: string }>(linkUrl.toString());
+      postUrl = linkRes.permalink ?? null;
+    } catch {
+      // Non-fatal
+    }
+
+    // 4. If link_mode === 'reply', post Shopee affiliate link as first reply
+    let replyId: string | null = null;
+    if (item.link_mode === 'reply') {
+      await sleep(2500);
+      const replyText = pickRandomReplyText(settings, item.shopee_url);
+      const replyParams = new URLSearchParams({
+        media_type: 'TEXT',
+        text: replyText,
+        reply_to_id: postId,
+        access_token: accessToken,
+      });
+
+      const replyContainer = await threadsFetch<{ id: string }>(
+        `${THREADS_API_BASE}/${userId}/threads`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: replyParams.toString(),
+        },
+      );
+
+      await waitForContainerReady(replyContainer.id, accessToken);
+      replyId = await publishContainer(userId, replyContainer.id, accessToken);
+    }
+
+    return {
+      platform: 'threads',
+      postId,
+      replyId,
+      postUrl,
+    };
+  }
+}
