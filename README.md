@@ -86,5 +86,6 @@ pm2 logs shopee-affiliate-bot
 - `/hapus <id>` — Hapus item dari antrean
 - `/postnow` — Posting 1 item teratas sekarang juga
 - `/report` — Tarik metrik Threads Insights & perbandingan A/B (7 hari)
+- `/test` — Tes koneksi Supabase, AI 9Router (Caption & Vision), dan akses + izin Threads API (bisa `/test ai` atau `/test threads`)
 - `/cleanup` — Bersihkan draft menggantung (>24 jam) & file Storage post lama (>14 hari) secara manual
 - `/setting` — Lihat & ubah pengaturan dinamis (timezone, jadwal, jitter, banner, link_mode, caption_style, topic_tag, watermark, warna, prompt, template reply)

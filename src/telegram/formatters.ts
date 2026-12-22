@@ -85,6 +85,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
     '• /report — Tarik metrik Threads Insights & perbandingan A/B (7 hari)',
+    '• /test — Tes koneksi AI 9Router (Caption & Vision) & Threads API (bisa <code>/test ai</code> / <code>/test threads</code>)',
     '• /cleanup — Bersihkan draft menggantung (>24 jam) & gambar post lama (>14 hari)',
     '• /setting — Lihat & ubah pengaturan dinamis (jadwal, timezone, jitter, gaya, prompt, reply)',
     '',

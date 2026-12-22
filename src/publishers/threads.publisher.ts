@@ -296,3 +296,125 @@ export class ThreadsPublisher implements SocialPublisher {
     };
   }
 }
+
+export interface ThreadsAccessTestResult {
+  enabled: boolean;
+  ok: boolean;
+  latencyMs: number;
+  userId?: string;
+  username?: string;
+  tokenDaysLeft?: number | null;
+  publishPermissionOk?: boolean;
+  postQuotaUsed?: number;
+  postQuotaTotal?: number;
+  replyQuotaUsed?: number;
+  replyQuotaTotal?: number;
+  insightsPermissionOk?: boolean;
+  warnings: string[];
+  error?: string;
+}
+
+/**
+ * Read-only diagnostic check for Threads API:
+ * - Verifies token + threads_basic via GET /v1.0/me
+ * - Verifies threads_content_publish + daily quotas via GET /v1.0/{userId}/threads_publishing_limit
+ * - Verifies threads_manage_insights via GET /v1.0/{userId}/threads_insights
+ */
+export async function testThreadsAccess(): Promise<ThreadsAccessTestResult> {
+  const env = getEnv();
+  const start = Date.now();
+  const warnings: string[] = [];
+
+  if (!env.ENABLE_THREADS) {
+    return {
+      enabled: false,
+      ok: false,
+      latencyMs: 0,
+      warnings: ['ENABLE_THREADS=false di .env'],
+    };
+  }
+
+  try {
+    const { accessToken, userId, expiresAt } = await resolveThreadsCredentials();
+
+    // 1. Verify token & threads_basic
+    const meUrl = new URL(`${THREADS_API_BASE}/me`);
+    meUrl.searchParams.set('fields', 'id,username');
+    meUrl.searchParams.set('access_token', accessToken);
+    const me = await threadsFetch<{ id: string; username?: string }>(meUrl.toString());
+
+    const resolvedUserId = me.id || userId;
+    const tokenDaysLeft = expiresAt
+      ? Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+      : null;
+
+    // 2. Verify threads_content_publish + quotas (read-only)
+    let publishPermissionOk = false;
+    let postQuotaUsed: number | undefined;
+    let postQuotaTotal: number | undefined;
+    let replyQuotaUsed: number | undefined;
+    let replyQuotaTotal: number | undefined;
+
+    try {
+      const limitUrl = new URL(`${THREADS_API_BASE}/${resolvedUserId}/threads_publishing_limit`);
+      limitUrl.searchParams.set('fields', 'quota_usage,config,reply_quota_usage,reply_config');
+      limitUrl.searchParams.set('access_token', accessToken);
+
+      const limitRes = await threadsFetch<{
+        data?: Array<{
+          quota_usage?: number;
+          config?: { quota_total?: number };
+          reply_quota_usage?: number;
+          reply_config?: { quota_total?: number };
+        }>;
+      }>(limitUrl.toString());
+
+      const row = limitRes.data?.[0];
+      publishPermissionOk = true;
+      postQuotaUsed = row?.quota_usage;
+      postQuotaTotal = row?.config?.quota_total;
+      replyQuotaUsed = row?.reply_quota_usage;
+      replyQuotaTotal = row?.reply_config?.quota_total;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`Cek kuota publish gagal (pastikan izin threads_content_publish aktif): ${msg}`);
+    }
+
+    // 3. Verify threads_manage_insights (read-only)
+    let insightsPermissionOk = false;
+    try {
+      const insUrl = new URL(`${THREADS_API_BASE}/${resolvedUserId}/threads_insights`);
+      insUrl.searchParams.set('metric', 'views');
+      insUrl.searchParams.set('access_token', accessToken);
+      await threadsFetch<unknown>(insUrl.toString());
+      insightsPermissionOk = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`Cek Insights gagal (pastikan izin threads_manage_insights aktif): ${msg}`);
+    }
+
+    return {
+      enabled: true,
+      ok: true,
+      latencyMs: Date.now() - start,
+      userId: resolvedUserId,
+      username: me.username,
+      tokenDaysLeft,
+      publishPermissionOk,
+      postQuotaUsed,
+      postQuotaTotal,
+      replyQuotaUsed,
+      replyQuotaTotal,
+      insightsPermissionOk,
+      warnings,
+    };
+  } catch (err) {
+    return {
+      enabled: true,
+      ok: false,
+      latencyMs: Date.now() - start,
+      warnings,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

@@ -22,6 +22,11 @@ import { renderBannerPng } from '../services/banner.service.js';
 import { publishNextFromQueue, publishSpecificItem } from '../services/publish.service.js';
 import { syncInsightsAndBuildReportHtml } from '../services/report.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
+import {
+  formatDiagnosticsHtml,
+  runDiagnostics,
+  type DiagnosticScope,
+} from '../services/diagnostics.service.js';
 import type { BannerStyle, CaptionStyle, LinkMode, QueueItem } from '../types/index.js';
 import {
   buildDraftKeyboard,
@@ -341,6 +346,47 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
   bot.command('postnow', async (ctx) => {
     await ctx.reply('🚀 Memproses posting 1 item teratas dari antrean…');
     await publishNextFromQueue(bot, 'Manual /postnow');
+  });
+
+  // /test [ai|threads]
+  bot.command('test', async (ctx) => {
+    const arg = ctx.match.trim().toLowerCase();
+    let scope: DiagnosticScope = 'all';
+    if (arg === 'ai' || arg === '9router') {
+      scope = 'ai';
+    } else if (arg === 'threads') {
+      scope = 'threads';
+    } else if (arg !== '') {
+      await ctx.reply(
+        'Format: <code>/test</code> (semua), <code>/test ai</code>, atau <code>/test threads</code>.',
+        { parse_mode: 'HTML' },
+      );
+      return;
+    }
+
+    const wait = await ctx.reply(
+      scope === 'ai'
+        ? '🧠 Sedang mengetes AI 9Router (Caption & Vision)…'
+        : scope === 'threads'
+          ? '🧵 Sedang mengetes koneksi & izin Threads API…'
+          : '🩺 Sedang mengetes Supabase, AI 9Router (Caption & Vision), dan Threads API…',
+    );
+
+    try {
+      const result = await runDiagnostics(scope);
+      await ctx.api.editMessageText(ctx.chat.id, wait.message_id, formatDiagnosticsHtml(result), {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await ctx.api.editMessageText(
+        ctx.chat.id,
+        wait.message_id,
+        `❌ Gagal menjalankan test:\n<code>${escapeHtml(msg)}</code>`,
+        { parse_mode: 'HTML' },
+      );
+    }
   });
 
   // /cleanup

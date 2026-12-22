@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import sharp from 'sharp';
 import { getEnv } from '../config/env.js';
 import type {
   BotSettings,
@@ -258,5 +259,109 @@ export async function generateAffiliateCaptions(
     threads: threadsCaption,
     x: xCaption,
     topicTag: rawTag,
+  };
+}
+
+export interface ModelCheckResult {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  reply?: string;
+  error?: string;
+}
+
+export interface NineRouterTestResult {
+  baseUrl: string;
+  caption: ModelCheckResult;
+  vision: ModelCheckResult;
+}
+
+/**
+ * Tests both the configured Caption model and Vision model on 9Router.
+ * Sends a tiny text ping and a 16x16 orange PNG image ping.
+ */
+export async function testNineRouterAI(): Promise<NineRouterTestResult> {
+  const env = getEnv();
+  const client = getAIClient();
+
+  const captionCheck = (async (): Promise<ModelCheckResult> => {
+    const start = Date.now();
+    try {
+      const res = await client.chat.completions.create({
+        model: env.NINEROUTER_CAPTION_MODEL,
+        temperature: 0,
+        max_tokens: 20,
+        messages: [{ role: 'user', content: 'Balas hanya dengan kata: OK' }],
+      });
+      const reply = (res.choices[0]?.message?.content ?? '').trim().slice(0, 60);
+      return {
+        ok: true,
+        model: env.NINEROUTER_CAPTION_MODEL,
+        latencyMs: Date.now() - start,
+        reply: reply || 'OK',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        model: env.NINEROUTER_CAPTION_MODEL,
+        latencyMs: Date.now() - start,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  })();
+
+  const visionCheck = (async (): Promise<ModelCheckResult> => {
+    const start = Date.now();
+    try {
+      const tinyPng = await sharp({
+        create: {
+          width: 16,
+          height: 16,
+          channels: 3,
+          background: { r: 238, g: 77, b: 45 },
+        },
+      })
+        .png()
+        .toBuffer();
+
+      const res = await client.chat.completions.create({
+        model: env.NINEROUTER_VISION_MODEL,
+        temperature: 0,
+        max_tokens: 20,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Sebutkan warna dominan gambar ini dalam 1 kata.' },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/png;base64,${tinyPng.toString('base64')}` },
+              },
+            ],
+          },
+        ],
+      });
+      const reply = (res.choices[0]?.message?.content ?? '').trim().slice(0, 60);
+      return {
+        ok: true,
+        model: env.NINEROUTER_VISION_MODEL,
+        latencyMs: Date.now() - start,
+        reply: reply || 'OK',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        model: env.NINEROUTER_VISION_MODEL,
+        latencyMs: Date.now() - start,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  })();
+
+  const [caption, vision] = await Promise.all([captionCheck, visionCheck]);
+  return {
+    baseUrl: env.NINEROUTER_BASE_URL,
+    caption,
+    vision,
   };
 }
