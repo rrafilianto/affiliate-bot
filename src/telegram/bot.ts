@@ -32,21 +32,56 @@ import {
 } from '../services/diagnostics.service.js';
 import type { BannerStyle, CaptionStyle, LinkMode, QueueItem } from '../types/index.js';
 import {
+  buildDraftEditKeyboard,
   buildDraftKeyboard,
   buildDraftPreviewCaption,
+  buildQueueKeyboard,
   escapeHtml,
   formatHelpMessage,
   formatQueueListMessage,
-  formatSettingsMessage,
   formatTemplateMessage,
 } from './formatters.js';
-import { formatRupiah, parseProductSubmissionText, type ParsedProductInput } from './parsers.js';
+import {
+  buildCancelInputKeyboard,
+  getSettingInputPrompt,
+  renderSettingsMenu,
+  type SettingInputField,
+  type SettingsView,
+} from './settings.menu.js';
+import {
+  formatRupiah,
+  parsePriceInputLine,
+  parseProductSubmissionText,
+  type ParsedProductInput,
+} from './parsers.js';
 
 interface PendingSubmissionSession {
   parsed: ParsedProductInput;
   rawText: string;
   expiresAt: number;
 }
+
+type DraftEditField = 'name' | 'price' | 'caption';
+
+type PendingInputState =
+  | {
+      kind: 'setting';
+      field: SettingInputField;
+      returnView: SettingsView;
+      menuChatId: number;
+      menuMessageId: number;
+      promptMessageId: number;
+      expiresAt: number;
+    }
+  | {
+      kind: 'draft_edit';
+      draftId: number;
+      field: DraftEditField;
+      previewChatId: number;
+      previewMessageId: number;
+      promptMessageId: number;
+      expiresAt: number;
+    };
 
 interface MediaGroupBuffer {
   chatId: number;
@@ -57,6 +92,7 @@ interface MediaGroupBuffer {
 }
 
 const pendingSubmissions = new Map<number, PendingSubmissionSession>();
+const pendingInputs = new Map<number, PendingInputState>();
 const mediaGroups = new Map<string, MediaGroupBuffer>();
 
 async function downloadTelegramFile(bot: Bot, fileId: string): Promise<Buffer> {
@@ -290,6 +326,18 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await ctx.reply(formatTemplateMessage(), { parse_mode: 'HTML' });
   });
 
+  // /batal — cancel any active conversational input
+  bot.command('batal', async (ctx) => {
+    const active = pendingInputs.get(ctx.from!.id);
+    if (!active) {
+      await ctx.reply('Tidak ada proses input yang sedang aktif.');
+      return;
+    }
+    pendingInputs.delete(ctx.from!.id);
+    await ctx.api.deleteMessage(ctx.chat.id, active.promptMessageId).catch(() => {});
+    await ctx.reply('❌ Input dibatalkan.');
+  });
+
   // /antrean
   bot.command('antrean', async (ctx) => {
     const [settings, items, totalCount] = await Promise.all([
@@ -300,6 +348,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await ctx.reply(formatQueueListMessage(items, settings, totalCount), {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
+      reply_markup: buildQueueKeyboard(items),
     });
   });
 
@@ -421,7 +470,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const settings = await getSettings();
 
     if (!args) {
-      await ctx.reply(formatSettingsMessage(settings), { parse_mode: 'HTML' });
+      const menu = renderSettingsMenu(settings, 'main');
+      await ctx.reply(menu.html, {
+        parse_mode: 'HTML',
+        reply_markup: menu.keyboard,
+      });
       return;
     }
 
@@ -634,10 +687,236 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await processProductSubmission(bot, chatId, userId, [largest.file_id], caption);
   });
 
-  // Text handler: user sends formatted product details first, then sends original photo next
+  // Text handler:
+  // 1) If user is in conversational edit mode (Settings or Draft Edit), apply the value directly
+  // 2) Otherwise treat as formatted product details before sending original photo(s)
   bot.on('message:text', async (ctx) => {
     const text = ctx.message.text.trim();
     if (text.startsWith('/')) return;
+
+    const userId = ctx.from.id;
+    const activeInput = pendingInputs.get(userId);
+
+    if (activeInput && activeInput.expiresAt > Date.now()) {
+      if (activeInput.kind === 'setting') {
+        try {
+          const settings = await getSettings();
+          let scheduleChanged = false;
+
+          switch (activeInput.field) {
+            case 'post_times': {
+              const times = text
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              await updateSettings({ post_times: times });
+              scheduleChanged = true;
+              break;
+            }
+            case 'digest_time':
+              await updateSettings({ digest_time: text });
+              scheduleChanged = true;
+              break;
+            case 'report_time':
+              await updateSettings({ report_time: text });
+              scheduleChanged = true;
+              break;
+            case 'timezone':
+              await updateSettings({ timezone: text });
+              scheduleChanged = true;
+              break;
+            case 'jitter':
+              await updateSettings({ schedule_jitter_minutes: Number(text) });
+              scheduleChanged = true;
+              break;
+            case 'accent_color':
+              await updateSettings({ accent_color: text.toUpperCase() });
+              break;
+            case 'no_discount_badge':
+              await updateSettings({ no_discount_badge: text.toUpperCase().slice(0, 24) });
+              break;
+            case 'prompt_santai':
+              await updateSettings({
+                caption_prompts: { ...settings.caption_prompts, santai: text },
+              });
+              break;
+            case 'prompt_to_the_point':
+              await updateSettings({
+                caption_prompts: { ...settings.caption_prompts, to_the_point: text },
+              });
+              break;
+            case 'prompt_variatif':
+              await updateSettings({
+                caption_prompts: { ...settings.caption_prompts, variatif: text },
+              });
+              break;
+            case 'add_reply':
+              await updateSettings({
+                reply_templates: [...settings.reply_templates, text],
+              });
+              break;
+          }
+
+          if (scheduleChanged) {
+            await onSettingsChanged();
+          }
+
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+
+          const updatedSettings = await getSettings();
+          const refreshed = renderSettingsMenu(updatedSettings, activeInput.returnView);
+          await ctx.api
+            .editMessageText(activeInput.menuChatId, activeInput.menuMessageId, refreshed.html, {
+              parse_mode: 'HTML',
+              reply_markup: refreshed.keyboard,
+            })
+            .catch(() => {});
+
+          await ctx.reply(
+            `✅ Pengaturan berhasil disimpan.${scheduleChanged ? ' 🔄 Jadwal cron di-reload.' : ''}`,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(
+            `❌ Input tidak valid:\n<code>${escapeHtml(msg)}</code>\n\nCoba ketik ulang atau tekan Batal.`,
+            { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+          );
+        }
+        return;
+      }
+
+      if (activeInput.kind === 'draft_edit') {
+        try {
+          const item = await getQueueItemById(activeInput.draftId);
+          if (!item || item.status !== 'draft') {
+            pendingInputs.delete(userId);
+            await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+            await ctx.reply('⚠️ Draft sudah tidak tersedia atau sudah diproses.');
+            return;
+          }
+
+          let updated: QueueItem;
+          let newBannerBuffer: Buffer | undefined;
+
+          if (activeInput.field === 'name' || activeInput.field === 'price') {
+            let nextName = item.product_name;
+            let nextOriginal = item.original_price;
+            let nextPromo = item.promo_price;
+            let nextDiscount = item.discount_percent;
+
+            if (activeInput.field === 'name') {
+              if (text.length < 2) {
+                await ctx.reply('⚠️ Nama produk terlalu pendek. Coba ketik ulang atau tekan Batal.', {
+                  reply_markup: buildCancelInputKeyboard(),
+                });
+                return;
+              }
+              nextName = text.replace(/\s+/g, ' ').trim();
+            } else {
+              const priceRes = parsePriceInputLine(text);
+              if (!priceRes.ok) {
+                await ctx.reply(`⚠️ ${escapeHtml(priceRes.error)}`, {
+                  parse_mode: 'HTML',
+                  reply_markup: buildCancelInputKeyboard(),
+                });
+                return;
+              }
+              nextOriginal = priceRes.originalPrice;
+              nextPromo = priceRes.promoPrice;
+              nextDiscount = priceRes.discountPercent;
+            }
+
+            const settings = await getSettings();
+            const srcBuffer = await downloadImageFromStorage(item.source_image_path);
+            newBannerBuffer = await renderBannerPng({
+              productImageBuffer: srcBuffer,
+              productName: nextName,
+              originalPrice: nextOriginal,
+              promoPrice: nextPromo,
+              discountPercent: nextDiscount,
+              style: item.banner_style,
+              settings,
+            });
+
+            const newPath = `rendered/${Date.now()}-${item.id}-${item.banner_style}.png`;
+            const uploaded = await uploadImageToStorage(newPath, newBannerBuffer, 'image/png');
+            const oldPath = item.banner_image_path;
+
+            updated = await updateQueueItem(item.id, {
+              product_name: nextName,
+              original_price: nextOriginal,
+              promo_price: nextPromo,
+              discount_percent: nextDiscount,
+              banner_image_path: uploaded.path,
+              banner_public_url: uploaded.publicUrl,
+            });
+
+            await deleteStorageFiles([oldPath]);
+          } else {
+            // field === 'caption'
+            const nextThreads =
+              item.link_mode === 'caption'
+                ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 495)
+                : text.replaceAll(item.shopee_url, '').trim().slice(0, 495);
+            const nextX =
+              item.link_mode === 'caption'
+                ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 275)
+                : text.replaceAll(item.shopee_url, '').trim().slice(0, 275);
+
+            updated = await updateQueueItem(item.id, {
+              caption_threads: nextThreads,
+              caption_x: nextX,
+            });
+          }
+
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+
+          const previewCaption = buildDraftPreviewCaption(updated);
+          const previewKb = buildDraftKeyboard(updated);
+
+          if (newBannerBuffer) {
+            await ctx.api
+              .editMessageMedia(
+                activeInput.previewChatId,
+                activeInput.previewMessageId,
+                {
+                  type: 'photo',
+                  media: new InputFile(
+                    newBannerBuffer,
+                    `banner-${updated.id}-${updated.banner_style}.png`,
+                  ),
+                  caption: previewCaption,
+                  parse_mode: 'HTML',
+                },
+                { reply_markup: previewKb },
+              )
+              .catch(() => {});
+          } else {
+            await ctx.api
+              .editMessageCaption(activeInput.previewChatId, activeInput.previewMessageId, {
+                caption: previewCaption,
+                parse_mode: 'HTML',
+                reply_markup: previewKb,
+              })
+              .catch(() => {});
+          }
+
+          await ctx.reply(`✅ Draft <b>#${updated.id}</b> berhasil diperbarui!`, {
+            parse_mode: 'HTML',
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(`❌ Gagal update draft:\n<code>${escapeHtml(msg)}</code>`, {
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+    } else if (activeInput) {
+      pendingInputs.delete(userId);
+    }
 
     const parsed = parseProductSubmissionText(text);
     if (!parsed.shopeeUrl || !parsed.productName) {
@@ -648,7 +927,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       return;
     }
 
-    pendingSubmissions.set(ctx.from.id, {
+    pendingSubmissions.set(userId, {
       parsed,
       rawText: text,
       expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
@@ -676,15 +955,269 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
   // Inline keyboard callback queries
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data;
-    const [action, idStr] = data.split(':');
-    const id = Number(idStr);
-
-    if (!Number.isInteger(id) || id <= 0) {
-      await ctx.answerCallbackQuery({ text: 'ID item tidak valid.' });
-      return;
-    }
+    const userId = ctx.from.id;
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery.message?.message_id;
 
     try {
+      // 1. Generic UI close & cancel input buttons
+      if (data === 'ui:close') {
+        await ctx.answerCallbackQuery();
+        await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      if (data === 'input:cancel') {
+        pendingInputs.delete(userId);
+        await ctx.answerCallbackQuery({ text: 'Input dibatalkan.' });
+        await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      // 2. Interactive /antrean buttons (q:refresh, q:del:<id>, q:post:<id>)
+      if (data.startsWith('q:')) {
+        const [, qAction, qIdStr] = data.split(':');
+
+        const refreshQueueView = async () => {
+          const [settings, items, totalCount] = await Promise.all([
+            getSettings(),
+            listQueuedItems(20),
+            countQueuedItems(),
+          ]);
+          await ctx
+            .editMessageText(formatQueueListMessage(items, settings, totalCount), {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildQueueKeyboard(items),
+            })
+            .catch(() => {});
+        };
+
+        if (qAction === 'refresh') {
+          await ctx.answerCallbackQuery({ text: '🔄 Antrean diperbarui.' });
+          await refreshQueueView();
+          return;
+        }
+
+        const qId = Number(qIdStr);
+        if (!Number.isInteger(qId) || qId <= 0) {
+          await ctx.answerCallbackQuery({ text: 'ID antrean tidak valid.' });
+          return;
+        }
+
+        if (qAction === 'del') {
+          const deleted = await deleteQueueItem(qId);
+          if (!deleted) {
+            await ctx.answerCallbackQuery({ text: `Item #${qId} sudah tidak ada.` });
+          } else {
+            await deleteStorageFiles([
+              deleted.source_image_path,
+              deleted.banner_image_path,
+              ...(deleted.extra_image_paths ?? []),
+            ]);
+            await ctx.answerCallbackQuery({ text: `🗑 Item #${qId} dihapus.` });
+          }
+          await refreshQueueView();
+          return;
+        }
+
+        if (qAction === 'post') {
+          await ctx.answerCallbackQuery({ text: `🚀 Memposting #${qId}…` });
+          const res = await publishSpecificItem(qId, bot, 'Manual /antrean');
+          if (!res.item && res.errors.length > 0 && chatId) {
+            await ctx.api.sendMessage(chatId, `ℹ️ ${res.errors[0].message}`);
+          }
+          await refreshQueueView();
+          return;
+        }
+      }
+
+      // 3. Interactive /setting menu callbacks (set:...)
+      if (data.startsWith('set:')) {
+        const parts = data.split(':');
+        const subAction = parts[1];
+        const arg = parts.slice(2).join(':');
+
+        const editMenuView = async (view: SettingsView) => {
+          const latest = await getSettings();
+          const menu = renderSettingsMenu(latest, view);
+          await ctx
+            .editMessageText(menu.html, {
+              parse_mode: 'HTML',
+              reply_markup: menu.keyboard,
+            })
+            .catch(() => {});
+        };
+
+        if (subAction === 'view') {
+          await ctx.answerCallbackQuery();
+          await editMenuView(arg as SettingsView);
+          return;
+        }
+
+        if (subAction === 'tz') {
+          await updateSettings({ timezone: arg });
+          await onSettingsChanged();
+          await ctx.answerCallbackQuery({ text: `🌐 Timezone → ${arg}` });
+          await editMenuView('schedule');
+          return;
+        }
+
+        if (subAction === 'jitter') {
+          const mins = Number(arg);
+          await updateSettings({ schedule_jitter_minutes: mins });
+          await onSettingsChanged();
+          await ctx.answerCallbackQuery({ text: `🎲 Jitter → ±${mins} menit` });
+          await editMenuView('schedule');
+          return;
+        }
+
+        if (subAction === 'color') {
+          await updateSettings({ accent_color: arg.toUpperCase() });
+          await ctx.answerCallbackQuery({ text: `🎨 Warna → ${arg.toUpperCase()}` });
+          await editMenuView('colors');
+          return;
+        }
+
+        if (subAction === 'toggle') {
+          const cur = await getSettings();
+          if (arg === 'banner') {
+            const next: BannerStyle = cur.default_banner_style === 'B' ? 'A' : 'B';
+            await updateSettings({ default_banner_style: next });
+            await ctx.answerCallbackQuery({ text: `🎨 Banner default → Gaya ${next}` });
+          } else if (arg === 'link_mode') {
+            const next: LinkMode = cur.default_link_mode === 'reply' ? 'caption' : 'reply';
+            await updateSettings({ default_link_mode: next });
+            await ctx.answerCallbackQuery({ text: `🔗 Link default → ${next}` });
+          } else if (arg === 'caption_style') {
+            const next = nextCaptionStyle(cur.default_caption_style);
+            await updateSettings({ default_caption_style: next });
+            await ctx.answerCallbackQuery({ text: `✍️ Gaya caption → ${next}` });
+          } else if (arg === 'topic_tag') {
+            const next = !cur.default_use_topic_tag;
+            await updateSettings({ default_use_topic_tag: next });
+            await ctx.answerCallbackQuery({ text: `🏷️ Topic Tag → ${next ? 'ON' : 'OFF'}` });
+          }
+          await editMenuView('defaults');
+          return;
+        }
+
+        if (subAction === 'delreply') {
+          const idx = Number(arg);
+          const cur = await getSettings();
+          if (cur.reply_templates.length <= 1) {
+            await ctx.answerCallbackQuery({
+              text: 'Minimal harus tersisa 1 template reply.',
+              show_alert: true,
+            });
+            return;
+          }
+          if (!Number.isInteger(idx) || idx < 0 || idx >= cur.reply_templates.length) {
+            await ctx.answerCallbackQuery({ text: 'Template sudah berubah, refresh…' });
+            await editMenuView('replies_del');
+            return;
+          }
+          const next = cur.reply_templates.filter((_, i) => i !== idx);
+          await updateSettings({ reply_templates: next });
+          await ctx.answerCallbackQuery({ text: `🗑 Template #${idx + 1} dihapus.` });
+          await editMenuView(next.length <= 1 ? 'replies' : 'replies_del');
+          return;
+        }
+
+        if (subAction === 'input' && chatId && messageId) {
+          const field = arg as SettingInputField;
+          const { promptHtml, returnView } = getSettingInputPrompt(field);
+          await ctx.answerCallbackQuery();
+
+          const prev = pendingInputs.get(userId);
+          if (prev) {
+            await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+          }
+
+          const sent = await ctx.api.sendMessage(chatId, promptHtml, {
+            parse_mode: 'HTML',
+            reply_markup: buildCancelInputKeyboard(),
+          });
+
+          pendingInputs.set(userId, {
+            kind: 'setting',
+            field,
+            returnView,
+            menuChatId: chatId,
+            menuMessageId: messageId,
+            promptMessageId: sent.message_id,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return;
+        }
+      }
+
+      // 4. Draft Edit sub-menu callbacks (editmenu:<id>, editback:<id>, edit:<field>:<id>)
+      if (data.startsWith('editmenu:') || data.startsWith('editback:')) {
+        const [act, draftIdStr] = data.split(':');
+        const draftId = Number(draftIdStr);
+        const item = await getQueueItemById(draftId);
+        if (!item || item.status !== 'draft') {
+          await ctx.answerCallbackQuery({ text: 'Draft sudah tidak aktif.', show_alert: true });
+          return;
+        }
+        await ctx.answerCallbackQuery();
+        await ctx.editMessageReplyMarkup({
+          reply_markup:
+            act === 'editmenu' ? buildDraftEditKeyboard(item) : buildDraftKeyboard(item),
+        });
+        return;
+      }
+
+      if (data.startsWith('edit:')) {
+        const [, editField, draftIdStr] = data.split(':');
+        const draftId = Number(draftIdStr);
+        const item = await getQueueItemById(draftId);
+        if (!item || item.status !== 'draft') {
+          await ctx.answerCallbackQuery({ text: 'Draft sudah tidak aktif.', show_alert: true });
+          return;
+        }
+        if (!chatId || !messageId) return;
+
+        await ctx.answerCallbackQuery();
+        const prev = pendingInputs.get(userId);
+        if (prev) {
+          await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+        }
+
+        const promptText =
+          editField === 'name'
+            ? `✏️ <b>Edit Nama Produk (#${item.id})</b>\nSaat ini: <code>${escapeHtml(item.product_name)}</code>\n\nKetik nama produk baru:`
+            : editField === 'price'
+              ? `💰 <b>Edit Harga Produk (#${item.id})</b>\nKetik harga baru:\n• Diskon: <code>299k -> 149k</code>\n• Non-diskon: <code>89k</code>\n• Hapus harga: <code>hapus</code>`
+              : `📝 <b>Edit Caption Threads (#${item.id})</b>\nKetik caption baru Anda (mode link saat ini: <b>${item.link_mode}</b>):`;
+
+        const sent = await ctx.api.sendMessage(chatId, promptText, {
+          parse_mode: 'HTML',
+          reply_markup: buildCancelInputKeyboard(),
+        });
+
+        pendingInputs.set(userId, {
+          kind: 'draft_edit',
+          draftId: item.id,
+          field: editField as DraftEditField,
+          previewChatId: chatId,
+          previewMessageId: messageId,
+          promptMessageId: sent.message_id,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        return;
+      }
+
+      // 5. Standard Draft & Retry callbacks (<action>:<id>)
+      const [action, idStr] = data.split(':');
+      const id = Number(idStr);
+
+      if (!Number.isInteger(id) || id <= 0) {
+        await ctx.answerCallbackQuery({ text: 'ID item tidak valid.' });
+        return;
+      }
+
       if (action === 'retry') {
         await ctx.answerCallbackQuery({ text: `Mencoba posting ulang #${id}…` });
         const res = await publishSpecificItem(id, bot, 'Retry Manual');

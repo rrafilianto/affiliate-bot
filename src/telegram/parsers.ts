@@ -116,6 +116,43 @@ function normalizePrices(
   return { originalPrice: null, promoPrice, discountPercent: null };
 }
 
+export type ParsePriceLineResult =
+  | {
+      ok: true;
+      originalPrice: number | null;
+      promoPrice: number | null;
+      discountPercent: number | null;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Parses a standalone price edit string from conversational input:
+ * - "299k -> 149k" or "299k 149k" (discount)
+ * - "89k" or "Rp89.000" (no discount)
+ * - "hapus" / "none" / "-" (clear prices)
+ */
+export function parsePriceInputLine(raw: string): ParsePriceLineResult {
+  const trimmed = raw.trim().toLowerCase();
+  if (['hapus', 'none', 'kosong', '-'].includes(trimmed)) {
+    return { ok: true, originalPrice: null, promoPrice: null, discountPercent: null };
+  }
+
+  const prices = extractPricesFromText(raw);
+  if (prices.length === 0) {
+    return {
+      ok: false,
+      error: 'Harga tidak terbaca. Contoh: 299k -> 149k (diskon), 89k (non-diskon), atau hapus.',
+    };
+  }
+
+  if (prices.length === 1) {
+    return { ok: true, originalPrice: null, promoPrice: prices[0], discountPercent: null };
+  }
+
+  const norm = normalizePrices(prices[0], prices[1]);
+  return { ok: true, ...norm };
+}
+
 /**
  * Parses structured Telegram product submission (Opsi 1 primary format):
  *   Nama: Earbuds Wireless ANC Pro

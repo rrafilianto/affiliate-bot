@@ -1,0 +1,320 @@
+import { InlineKeyboard } from 'grammy';
+import type { BotSettings } from '../types/index.js';
+import { escapeHtml } from './formatters.js';
+
+export type SettingsView =
+  | 'main'
+  | 'schedule'
+  | 'defaults'
+  | 'colors'
+  | 'prompts'
+  | 'replies'
+  | 'replies_del';
+
+export type SettingInputField =
+  | 'post_times'
+  | 'digest_time'
+  | 'report_time'
+  | 'timezone'
+  | 'jitter'
+  | 'accent_color'
+  | 'no_discount_badge'
+  | 'prompt_santai'
+  | 'prompt_to_the_point'
+  | 'prompt_variatif'
+  | 'add_reply';
+
+export const COLOR_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: '🟠 Shopee', hex: '#EE4D2D' },
+  { label: '⚫ Hitam', hex: '#18181B' },
+  { label: '🔴 Merah', hex: '#DC2626' },
+  { label: '🔵 Biru', hex: '#2563EB' },
+  { label: '🟢 Hijau', hex: '#16A34A' },
+  { label: '🟣 Ungu', hex: '#7C3AED' },
+];
+
+export const TIMEZONE_PRESETS: Array<{ label: string; tz: string }> = [
+  { label: 'WIB', tz: 'Asia/Jakarta' },
+  { label: 'WITA', tz: 'Asia/Makassar' },
+  { label: 'WIT', tz: 'Asia/Jayapura' },
+];
+
+export const JITTER_PRESETS = [0, 5, 10, 15];
+
+function shortTzLabel(tz: string): string {
+  if (tz === 'Asia/Jakarta') return 'WIB (Asia/Jakarta)';
+  if (tz === 'Asia/Makassar') return 'WITA (Asia/Makassar)';
+  if (tz === 'Asia/Jayapura') return 'WIT (Asia/Jayapura)';
+  return tz;
+}
+
+function truncate(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+export function renderSettingsMenu(
+  settings: BotSettings,
+  view: SettingsView = 'main',
+): { html: string; keyboard: InlineKeyboard } {
+  if (view === 'schedule') {
+    const html = [
+      '⏰ <b>Pengaturan Jadwal &amp; Timezone</b>',
+      '',
+      `• Timezone: <b>${escapeHtml(shortTzLabel(settings.timezone))}</b>`,
+      `• Digest Pagi: <b>${escapeHtml(settings.digest_time)}</b>`,
+      `• Jam Post: <b>${escapeHtml(settings.post_times.join(', '))}</b>`,
+      `• Report Harian: <b>${escapeHtml(settings.report_time)}</b>`,
+      `• Random Jitter: <b>±${settings.schedule_jitter_minutes} menit</b>`,
+      '',
+      '<i>Pilih preset 1× tap atau klik Edit untuk ubah jam (cron otomatis reload).</i>',
+    ].join('\n');
+
+    const kb = new InlineKeyboard();
+    for (const preset of TIMEZONE_PRESETS) {
+      const active = settings.timezone === preset.tz ? '✓ ' : '';
+      kb.text(`${active}${preset.label}`, `set:tz:${preset.tz}`);
+    }
+    kb.text('✏️ TZ Lain', 'set:input:timezone').row();
+
+    for (const j of JITTER_PRESETS) {
+      const active = settings.schedule_jitter_minutes === j ? '✓ ' : '';
+      kb.text(`${active}Jitter ${j}m`, `set:jitter:${j}`);
+    }
+    kb.row()
+      .text('✏️ Jam Post', 'set:input:post_times')
+      .text('✏️ Digest', 'set:input:digest_time')
+      .text('✏️ Report', 'set:input:report_time')
+      .row()
+      .text('⬅️ Kembali', 'set:view:main')
+      .text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  if (view === 'defaults') {
+    const html = [
+      '🎨 <b>Pengaturan Default &amp; Banner</b>',
+      '',
+      `• Banner Default: <b>Gaya ${settings.default_banner_style}</b> (${settings.default_banner_style === 'B' ? 'Minimalis' : 'Kartu Promo'})`,
+      `• Posisi Link: <b>${settings.default_link_mode}</b>`,
+      `• Gaya Caption: <b>${settings.default_caption_style}</b>`,
+      `• Topic Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
+      `• Warna Aksen: <b>${escapeHtml(settings.accent_color)}</b>`,
+      `• Label Non-Diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
+      '',
+      '<i>Tap tombol di bawah untuk langsung mengganti nilai default.</i>',
+    ].join('\n');
+
+    const nextBanner = settings.default_banner_style === 'B' ? 'A' : 'B';
+    const nextLink = settings.default_link_mode === 'reply' ? 'caption' : 'reply';
+
+    const kb = new InlineKeyboard()
+      .text(`🎨 Banner: ${settings.default_banner_style} → ${nextBanner}`, 'set:toggle:banner')
+      .text(`🔗 Link: ${settings.default_link_mode} → ${nextLink}`, 'set:toggle:link_mode')
+      .row()
+      .text(`✍️ Caption: ${settings.default_caption_style}`, 'set:toggle:caption_style')
+      .text(`🏷️ Tag: ${settings.default_use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, 'set:toggle:topic_tag')
+      .row()
+      .text(`🎨 Warna (${settings.accent_color})`, 'set:view:colors')
+      .text('✏️ Label Non-Diskon', 'set:input:no_discount_badge')
+      .row()
+      .text('⬅️ Kembali', 'set:view:main')
+      .text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  if (view === 'colors') {
+    const html = [
+      '🎨 <b>Pilih Warna Aksen Banner</b>',
+      '',
+      `Warna aktif saat ini: <b>${escapeHtml(settings.accent_color)}</b>`,
+      '<i>Pilih warna preset di bawah atau klik Custom HEX untuk warna bebas.</i>',
+    ].join('\n');
+
+    const kb = new InlineKeyboard();
+    COLOR_PRESETS.forEach((preset, idx) => {
+      const active = settings.accent_color.toUpperCase() === preset.hex ? '✓ ' : '';
+      kb.text(`${active}${preset.label}`, `set:color:${preset.hex}`);
+      if (idx % 2 === 1) kb.row();
+    });
+    kb.text('✏️ Custom HEX', 'set:input:accent_color')
+      .row()
+      .text('⬅️ Kembali', 'set:view:defaults')
+      .text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  if (view === 'prompts') {
+    const html = [
+      '🧠 <b>Prompt Copywriting AI (9Router)</b>',
+      '',
+      `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 160))}</i>`,
+      '',
+      `• <b>to_the_point:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.to_the_point, 160))}</i>`,
+      '',
+      `• <b>variatif:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.variatif, 160))}</i>`,
+      '',
+      '<i>Klik gaya yang ingin diubah, lalu ketik instruksi barunya langsung di chat.</i>',
+    ].join('\n');
+
+    const kb = new InlineKeyboard()
+      .text('✏️ Edit Santai', 'set:input:prompt_santai')
+      .text('✏️ Edit To-the-point', 'set:input:prompt_to_the_point')
+      .row()
+      .text('✏️ Edit Variatif', 'set:input:prompt_variatif')
+      .row()
+      .text('⬅️ Kembali', 'set:view:main')
+      .text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  if (view === 'replies') {
+    const listLines = settings.reply_templates.map(
+      (t, i) => `${i + 1}. <code>${escapeHtml(truncate(t, 85))}</code>`,
+    );
+    const html = [
+      `💬 <b>Template Reply Link (${settings.reply_templates.length} variasi)</b>`,
+      '',
+      ...listLines,
+      '',
+      '<i>Bot memilih 1 kalimat secara acak saat mode link = reply. Gunakan <code>{link}</code> sebagai posisi URL.</i>',
+    ].join('\n');
+
+    const kb = new InlineKeyboard()
+      .text('➕ Tambah Reply', 'set:input:add_reply')
+      .text('🗑 Hapus Reply', 'set:view:replies_del')
+      .row()
+      .text('⬅️ Kembali', 'set:view:main')
+      .text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  if (view === 'replies_del') {
+    const listLines = settings.reply_templates.map(
+      (t, i) => `${i + 1}. <code>${escapeHtml(truncate(t, 75))}</code>`,
+    );
+    const html = [
+      '🗑 <b>Hapus Template Reply</b>',
+      '',
+      ...listLines,
+      '',
+      '<i>Tap nomor template yang ingin dihapus (minimal tersisa 1 template).</i>',
+    ].join('\n');
+
+    const kb = new InlineKeyboard();
+    settings.reply_templates.forEach((_, idx) => {
+      kb.text(`🗑 #${idx + 1}`, `set:delreply:${idx}`);
+      if (idx % 4 === 3) kb.row();
+    });
+    if (settings.reply_templates.length % 4 !== 0) kb.row();
+    kb.text('⬅️ Kembali', 'set:view:replies').text('❌ Tutup', 'ui:close');
+
+    return { html, keyboard: kb };
+  }
+
+  // Main overview
+  const html = [
+    '⚙️ <b>Pengaturan Bot</b>',
+    '',
+    `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
+    `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
+    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
+    `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
+    '',
+    'Pilih kategori pengaturan di bawah:',
+  ].join('\n');
+
+  const kb = new InlineKeyboard()
+    .text('⏰ Jadwal & Timezone', 'set:view:schedule')
+    .text('🎨 Default & Banner', 'set:view:defaults')
+    .row()
+    .text('🧠 Prompt AI', 'set:view:prompts')
+    .text(`💬 Reply (${settings.reply_templates.length})`, 'set:view:replies')
+    .row()
+    .text('❌ Tutup', 'ui:close');
+
+  return { html, keyboard: kb };
+}
+
+export function getSettingInputPrompt(field: SettingInputField): {
+  promptHtml: string;
+  returnView: SettingsView;
+} {
+  switch (field) {
+    case 'post_times':
+      return {
+        promptHtml:
+          '✏️ <b>Ubah Jam Post Harian</b>\nKetik daftar jam (format <code>HH:MM</code>, pisahkan koma).\nContoh: <code>08:00, 12:00, 19:30</code>',
+        returnView: 'schedule',
+      };
+    case 'digest_time':
+      return {
+        promptHtml:
+          '✏️ <b>Ubah Jam Digest Pagi</b>\nKetik jam dalam format <code>HH:MM</code>.\nContoh: <code>07:30</code>',
+        returnView: 'schedule',
+      };
+    case 'report_time':
+      return {
+        promptHtml:
+          '✏️ <b>Ubah Jam Report Harian</b>\nKetik jam dalam format <code>HH:MM</code>.\nContoh: <code>21:00</code>',
+        returnView: 'schedule',
+      };
+    case 'timezone':
+      return {
+        promptHtml:
+          '🌐 <b>Ubah Timezone Custom</b>\nKetik nama IANA timezone.\nContoh: <code>Asia/Jakarta</code>, <code>Asia/Singapore</code>, <code>Asia/Tokyo</code>',
+        returnView: 'schedule',
+      };
+    case 'jitter':
+      return {
+        promptHtml:
+          '🎲 <b>Ubah Random Jitter (Menit)</b>\nKetik angka bulat antara <code>0</code> sampai <code>60</code>.\nContoh: <code>10</code>',
+        returnView: 'schedule',
+      };
+    case 'accent_color':
+      return {
+        promptHtml:
+          '🎨 <b>Ubah Warna Aksen Custom</b>\nKetik kode warna HEX 6 digit.\nContoh: <code>#EE4D2D</code>',
+        returnView: 'colors',
+      };
+    case 'no_discount_badge':
+      return {
+        promptHtml:
+          '🏷️ <b>Ubah Label Non-Diskon</b>\nKetik teks singkat (maks 24 karakter) untuk produk tanpa diskon.\nContoh: <code>WORTH IT</code> atau <code>BEST PICK</code>',
+        returnView: 'defaults',
+      };
+    case 'prompt_santai':
+      return {
+        promptHtml:
+          '🧠 <b>Edit Prompt AI — Gaya Santai</b>\nKetik instruksi copywriting baru untuk gaya <b>santai</b>:',
+        returnView: 'prompts',
+      };
+    case 'prompt_to_the_point':
+      return {
+        promptHtml:
+          '🧠 <b>Edit Prompt AI — Gaya To-the-point</b>\nKetik instruksi copywriting baru untuk gaya <b>to_the_point</b>:',
+        returnView: 'prompts',
+      };
+    case 'prompt_variatif':
+      return {
+        promptHtml:
+          '🧠 <b>Edit Prompt AI — Gaya Variatif</b>\nKetik instruksi copywriting baru untuk gaya <b>variatif</b>:',
+        returnView: 'prompts',
+      };
+    case 'add_reply':
+      return {
+        promptHtml:
+          '➕ <b>Tambah Template Reply Baru</b>\nKetik kalimat reply baru. Sertakan <code>{link}</code> sebagai posisi link Shopee.\nContoh: <code>Cek produknya langsung di sini ya 👉 {link}</code>',
+        returnView: 'replies',
+      };
+  }
+}
+
+export function buildCancelInputKeyboard(): InlineKeyboard {
+  return new InlineKeyboard().text('❌ Batal', 'input:cancel');
+}

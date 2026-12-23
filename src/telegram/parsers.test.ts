@@ -3,6 +3,7 @@ import {
   calculateDiscountPercent,
   extractShopeeUrl,
   formatRupiah,
+  parsePriceInputLine,
   parsePriceToken,
   parseProductSubmissionText,
 } from './parsers.js';
@@ -80,5 +81,27 @@ describe('parsers', () => {
     expect(calculateDiscountPercent(200_000, 150_000)).toBe(25);
     expect(calculateDiscountPercent(100_000, 120_000)).toBeNull();
     expect(formatRupiah(129000)).toBe('Rp129.000');
+  });
+
+  it('parses conversational price edit inputs (discount, non-discount, clear, invalid)', () => {
+    expect(parsePriceInputLine('299k -> 149k')).toEqual({
+      ok: true,
+      originalPrice: 299_000,
+      promoPrice: 149_000,
+      discountPercent: 50,
+    });
+    expect(parsePriceInputLine('89k')).toEqual({
+      ok: true,
+      originalPrice: null,
+      promoPrice: 89_000,
+      discountPercent: null,
+    });
+    expect(parsePriceInputLine('hapus')).toEqual({
+      ok: true,
+      originalPrice: null,
+      promoPrice: null,
+      discountPercent: null,
+    });
+    expect(parsePriceInputLine('abc').ok).toBe(false);
   });
 });

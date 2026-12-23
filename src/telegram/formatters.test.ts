@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildDraftPreviewCaption } from './formatters.js';
+import { buildDraftPreviewCaption, buildQueueKeyboard } from './formatters.js';
+import { renderSettingsMenu, type SettingsView } from './settings.menu.js';
 import { adaptCaptionForLinkMode, sanitizeThreadsTopicTag } from '../services/ai.service.js';
-import type { QueueItem } from '../types/index.js';
+import type { BotSettings, QueueItem } from '../types/index.js';
 
 describe('formatters & sanitization', () => {
   it('keeps Telegram preview HTML under 1024 chars without breaking tags', () => {
@@ -64,5 +65,48 @@ describe('formatters & sanitization', () => {
     expect(backToReply).toBe(
       'Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\nLink-nya di kolom komentar ya 👇',
     );
+  });
+
+  it('renders all interactive /setting menu views and /antrean keyboard cleanly', () => {
+    const settings: BotSettings = {
+      id: 1,
+      timezone: 'Asia/Jakarta',
+      digest_time: '07:30',
+      post_times: ['08:00', '12:00', '19:30'],
+      report_time: '21:00',
+      schedule_jitter_minutes: 10,
+      default_banner_style: 'B',
+      default_link_mode: 'reply',
+      default_caption_style: 'variatif',
+      default_use_topic_tag: false,
+      watermark_text: '',
+      accent_color: '#EE4D2D',
+      no_discount_badge: 'REKOMENDASI',
+      caption_prompts: {
+        santai: 'prompt santai',
+        to_the_point: 'prompt ringkas',
+        variatif: 'prompt variatif',
+      },
+      reply_templates: ['Cek di sini {link}', 'Link produk {link}'],
+      updated_at: new Date().toISOString(),
+    };
+
+    const views: SettingsView[] = [
+      'main',
+      'schedule',
+      'defaults',
+      'colors',
+      'prompts',
+      'replies',
+      'replies_del',
+    ];
+    for (const view of views) {
+      const rendered = renderSettingsMenu(settings, view);
+      expect(rendered.html.length).toBeGreaterThan(20);
+      expect(rendered.keyboard.inline_keyboard.length).toBeGreaterThan(0);
+    }
+
+    const qKb = buildQueueKeyboard([]);
+    expect(qKb.inline_keyboard.length).toBe(1); // Refresh + Tutup row
   });
 });

@@ -69,7 +69,31 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text(`✍️ Gaya: ${item.caption_style}`, `capstyle:${item.id}`)
     .row()
     .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `tag:${item.id}`)
+    .text('✏️ Edit Info', `editmenu:${item.id}`)
+    .row()
     .text('❌ Batal', `cancel:${item.id}`);
+}
+
+export function buildDraftEditKeyboard(item: QueueItem): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('✏️ Edit Nama', `edit:name:${item.id}`)
+    .text('💰 Edit Harga', `edit:price:${item.id}`)
+    .row()
+    .text('📝 Edit Caption', `edit:caption:${item.id}`)
+    .row()
+    .text('⬅️ Kembali ke Preview', `editback:${item.id}`);
+}
+
+export function buildQueueKeyboard(items: QueueItem[]): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  // Show direct Post & Delete buttons for the top 6 queued items to keep keyboard compact on mobile
+  for (const item of items.slice(0, 6)) {
+    kb.text(`🚀 Post #${item.id}`, `q:post:${item.id}`)
+      .text(`🗑 Hapus #${item.id}`, `q:del:${item.id}`)
+      .row();
+  }
+  kb.text('🔄 Refresh', 'q:refresh').text('❌ Tutup', 'ui:close');
+  return kb;
 }
 
 export function formatTemplateMessage(): string {
@@ -147,7 +171,7 @@ export function formatQueueListMessage(
   });
 
   lines.push('');
-  lines.push('Gunakan <code>/hapus &lt;id&gt;</code> untuk menghapus, atau /postnow untuk langsung posting item #1.');
+  lines.push('Tap tombol di bawah untuk langsung posting/hapus, atau <code>/hapus &lt;id&gt;</code>.');
   return lines.join('\n');
 }
 
@@ -185,42 +209,6 @@ export function formatDigestMessage(
   }
 
   return lines.join('\n');
-}
-
-export function formatSettingsMessage(settings: BotSettings): string {
-  return [
-    '⚙️ <b>Pengaturan Dinamis Bot (Supabase)</b>',
-    '',
-    `• <code>timezone</code>: <b>${escapeHtml(settings.timezone)}</b>`,
-    `• <code>digest_time</code>: <b>${escapeHtml(settings.digest_time)}</b>`,
-    `• <code>post_times</code>: <b>${escapeHtml(settings.post_times.join(','))}</b>`,
-    `• <code>report_time</code>: <b>${escapeHtml(settings.report_time)}</b>`,
-    `• <code>jitter</code>: <b>${settings.schedule_jitter_minutes}</b> menit`,
-    `• <code>banner</code>: <b>Gaya ${settings.default_banner_style}</b>`,
-    `• <code>link_mode</code>: <b>${settings.default_link_mode}</b>`,
-    `• <code>caption_style</code>: <b>${settings.default_caption_style}</b>`,
-    `• <code>topic_tag</code>: <b>${settings.default_use_topic_tag ? 'on' : 'off'}</b>`,
-    `• <code>accent_color</code>: <b>${escapeHtml(settings.accent_color)}</b>`,
-    `• <code>no_discount_badge</code>: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
-    `• <code>reply_templates</code>: <b>${settings.reply_templates.length} variasi aktif</b>`,
-    '',
-    '<b>Cara ubah lewat chat:</b>',
-    '<code>/setting timezone Asia/Makassar</code>',
-    '<code>/setting post_times 08:00,12:00,19:30</code>',
-    '<code>/setting digest_time 07:30</code>',
-    '<code>/setting report_time 21:00</code>',
-    '<code>/setting jitter 10</code>',
-    '<code>/setting banner A</code> (atau <code>B</code>)',
-    '<code>/setting link_mode caption</code> (atau <code>reply</code>)',
-    '<code>/setting caption_style santai</code> (<code>santai</code> | <code>to_the_point</code> | <code>variatif</code>)',
-    '<code>/setting topic_tag on</code> (atau <code>off</code>)',
-    '<code>/setting accent_color #EE4D2D</code>',
-    '<code>/setting no_discount_badge WORTH IT</code>',
-    '<code>/setting prompt santai Instruksi baru...</code>',
-    '<code>/setting list_prompt</code>',
-    '<code>/setting add_reply Teks reply baru {link}</code>',
-    '<code>/setting list_reply</code>',
-  ].join('\n');
 }
 
 function formatGroupBlock(title: string, groups: GroupStats[]): string {
