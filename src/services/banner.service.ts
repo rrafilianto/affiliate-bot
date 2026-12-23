@@ -299,7 +299,7 @@ async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
         {
           display: 'flex',
           flexDirection: 'row',
-          justifyContent: 'space-between',
+          justifyContent: 'flex-start',
           alignItems: 'center',
         },
         [
@@ -316,19 +316,6 @@ async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
               letterSpacing: 1,
             },
             badgeLabel,
-          ),
-          el(
-            'div',
-            {
-              display: 'flex',
-              color: accent,
-              fontSize: 28,
-              fontWeight: 800,
-              backgroundColor: '#FFE8E2',
-              padding: '12px 24px',
-              borderRadius: 16,
-            },
-            'SHOPEE FIND',
           ),
         ],
       ),
