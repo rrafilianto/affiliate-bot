@@ -60,7 +60,11 @@ export async function runAutoCleanup(
   try {
     const staleDrafts = await deps.findStaleDrafts(draftMaxAgeHours);
     if (staleDrafts.length > 0) {
-      const draftPaths = staleDrafts.flatMap((d) => [d.source_image_path, d.banner_image_path]);
+      const draftPaths = staleDrafts.flatMap((d) => [
+        d.source_image_path,
+        d.banner_image_path,
+        ...(d.extra_image_paths ?? []),
+      ]);
       const storageRes = await deps.deleteStorageFiles(draftPaths);
       deletedStorageFiles += storageRes.deletedCount;
       errors.push(...storageRes.errors);
@@ -81,6 +85,7 @@ export async function runAutoCleanup(
       const completedPaths = oldCompleted.flatMap((item) => [
         item.source_image_path,
         item.banner_image_path,
+        ...(item.extra_image_paths ?? []),
       ]);
       const storageRes = await deps.deleteStorageFiles(completedPaths);
       deletedStorageFiles += storageRes.deletedCount;

@@ -43,6 +43,8 @@ export interface QueueItem {
   source_image_path: string;
   banner_image_path: string;
   banner_public_url: string;
+  extra_image_paths: string[];
+  extra_image_public_urls: string[];
   caption_threads: string;
   caption_x: string;
   banner_style: BannerStyle;

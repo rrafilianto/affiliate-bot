@@ -95,10 +95,13 @@ export async function publishItem(
       last_error: null,
     });
 
+    const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+    const mediaLabel = slideCount > 1 ? ` | 🖼 Carousel ${slideCount} foto` : '';
+
     const lines = [
       `✅ <b>Berhasil Posting (${escapeHtml(triggerLabel)})</b>`,
       `📦 <b>#${item.id}</b> — ${escapeHtml(item.product_name)}`,
-      `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`,
+      `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`,
       '',
       ...results.map((r) => {
         const label = r.platform === 'threads' ? 'Threads' : 'X';

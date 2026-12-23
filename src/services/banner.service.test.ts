@@ -28,11 +28,11 @@ const mockSettings: BotSettings = {
 };
 
 describe('image & banner pipeline', () => {
-  it('auto-crops tall phone screenshot into square 1080x1080 product photo', async () => {
-    const fakeScreenshot = await sharp({
+  it('preserves original product photo aspect ratio without screenshot cropping', async () => {
+    const originalPhoto = await sharp({
       create: {
-        width: 1080,
-        height: 2340,
+        width: 800,
+        height: 1000,
         channels: 3,
         background: { r: 245, g: 245, b: 245 },
       },
@@ -40,10 +40,9 @@ describe('image & banner pipeline', () => {
       .png()
       .toBuffer();
 
-    const prepared = await prepareProductImage(fakeScreenshot);
-    expect(prepared.wasCroppedFromScreenshot).toBe(true);
+    const prepared = await prepareProductImage(originalPhoto);
     expect(prepared.width).toBe(1080);
-    expect(prepared.height).toBe(1080);
+    expect(prepared.height).toBe(1350);
   });
 
   it('renders both Style B (Minimalis) and Style A (Kartu Promo) valid PNGs (1080x1350)', async () => {
@@ -65,7 +64,6 @@ describe('image & banner pipeline', () => {
       promoPrice: 149_000,
       discountPercent: 50,
       style: 'B',
-      linkMode: 'reply',
       settings: mockSettings,
     });
 
@@ -74,7 +72,7 @@ describe('image & banner pipeline', () => {
     expect(metaB.width).toBe(1080);
     expect(metaB.height).toBe(1350);
 
-    // Non-discount item rendered in Style A with caption linkMode
+    // Non-discount item rendered in Style A
     const bannerA = await renderBannerPng({
       productImageBuffer: productImg,
       productName: 'Botol Minum Vacuum Flask Stainless 1 Liter',
@@ -82,7 +80,6 @@ describe('image & banner pipeline', () => {
       promoPrice: 89_000,
       discountPercent: null,
       style: 'A',
-      linkMode: 'caption',
       settings: mockSettings,
     });
 

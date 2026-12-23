@@ -28,6 +28,7 @@ async function main(): Promise<void> {
   await bot.api
     .setMyCommands([
       { command: 'help', description: 'Panduan penggunaan & daftar perintah' },
+      { command: 'format', description: 'Salin template format kirim produk' },
       { command: 'antrean', description: 'Lihat daftar antrean aktif' },
       { command: 'postnow', description: 'Posting 1 item teratas sekarang' },
       { command: 'report', description: 'Laporan performa & perbandingan A/B' },

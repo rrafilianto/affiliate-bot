@@ -17,6 +17,8 @@ function makeItem(overrides: Partial<QueueItem>): QueueItem {
     source_image_path: 'sources/1.png',
     banner_image_path: 'rendered/1.png',
     banner_public_url: 'https://example.com/1.png',
+    extra_image_paths: [],
+    extra_image_public_urls: [],
     caption_threads: 'test',
     caption_x: 'test',
     banner_style: 'B',
@@ -47,6 +49,8 @@ describe('cleanup.service', () => {
       status: 'posted',
       source_image_path: 'sources/post-20.png',
       banner_image_path: 'rendered/post-20.png',
+      extra_image_paths: ['extras/post-20-2.png', 'extras/post-20-3.png'],
+      extra_image_public_urls: ['https://example.com/2.png', 'https://example.com/3.png'],
     });
 
     const deps: CleanupDeps = {
@@ -57,21 +61,27 @@ describe('cleanup.service', () => {
       deleteStorageFiles: vi
         .fn()
         .mockResolvedValueOnce({ deletedCount: 2, errors: [] })
-        .mockResolvedValueOnce({ deletedCount: 2, errors: [] }),
+        .mockResolvedValueOnce({ deletedCount: 4, errors: [] }),
     };
 
     const res = await runAutoCleanup({ draftMaxAgeHours: 24, postedStorageMaxAgeDays: 14 }, deps);
 
     expect(res.deletedDrafts).toBe(1);
     expect(res.cleanedCompletedItems).toBe(1);
-    expect(res.deletedStorageFiles).toBe(4);
+    expect(res.deletedStorageFiles).toBe(6);
     expect(res.errors).toEqual([]);
+    expect(deps.deleteStorageFiles).toHaveBeenLastCalledWith([
+      'sources/post-20.png',
+      'rendered/post-20.png',
+      'extras/post-20-2.png',
+      'extras/post-20-3.png',
+    ]);
     expect(deps.deleteQueueItemsByIds).toHaveBeenCalledWith([10]);
     expect(deps.clearStoragePathsOnQueueItems).toHaveBeenCalledWith([20]);
 
     const html = formatCleanupSummaryHtml(res, 'Manual /cleanup');
     expect(html).toContain('<b>1</b>');
-    expect(html).toContain('<b>4</b>');
+    expect(html).toContain('<b>6</b>');
   });
 
   it('does not delete DB rows if Storage removal returns errors', async () => {

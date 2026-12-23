@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
 import sharp from 'sharp';
-import type { BannerStyle, BotSettings, LinkMode } from '../types/index.js';
+import type { BannerStyle, BotSettings } from '../types/index.js';
 import { formatRupiah } from '../telegram/parsers.js';
 
 const require = createRequire(import.meta.url);
@@ -43,7 +43,6 @@ export interface RenderBannerInput {
   promoPrice: number | null;
   discountPercent: number | null;
   style: BannerStyle;
-  linkMode: LinkMode;
   settings: BotSettings;
 }
 
@@ -82,11 +81,10 @@ function truncateText(text: string, maxLen: number): string {
 /**
  * Style B (Default): Minimalis / Organik Threads look (1080x1350, 4:5).
  * Product photo fills the frame with a subtle dark bottom vignette, crisp Shopee-orange
- * pill badge at top-left, clean price strip & watermark at bottom.
+ * pill badge at top-left, and clean price strip at bottom (no account watermark).
  */
 async function buildStyleBTree(input: RenderBannerInput): Promise<SatoriNode> {
   const accent = input.settings.accent_color || '#EE4D2D';
-  const watermark = input.settings.watermark_text || '';
   const hasDiscount = Boolean(input.discountPercent && input.discountPercent > 0);
   const badgeLabel = hasDiscount
     ? `DISKON ${input.discountPercent}%`
@@ -139,13 +137,13 @@ async function buildStyleBTree(input: RenderBannerInput): Promise<SatoriNode> {
         backgroundImage:
           'linear-gradient(to top, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.45) 55%, rgba(0,0,0,0) 100%)',
       }),
-      // Top row: compact Shopee-accent pill badge + subtle watermark
+      // Top row: compact Shopee-accent pill badge
       el(
         'div',
         {
           display: 'flex',
           flexDirection: 'row',
-          justifyContent: 'space-between',
+          justifyContent: 'flex-start',
           alignItems: 'center',
           padding: '44px 48px 0 48px',
           position: 'relative',
@@ -167,21 +165,6 @@ async function buildStyleBTree(input: RenderBannerInput): Promise<SatoriNode> {
             },
             badgeLabel,
           ),
-          watermark
-            ? el(
-                'div',
-                {
-                  display: 'flex',
-                  backgroundColor: 'rgba(17, 17, 17, 0.58)',
-                  color: '#FFFFFF',
-                  fontSize: 26,
-                  fontWeight: 700,
-                  padding: '10px 22px',
-                  borderRadius: 999,
-                },
-                watermark,
-              )
-            : null,
         ],
       ),
       // Bottom floating translucent glass card (only compact price & short title)
@@ -280,11 +263,10 @@ async function buildStyleBTree(input: RenderBannerInput): Promise<SatoriNode> {
 /**
  * Style A (Backup / A-B Test): Kartu Promo Lengkap (1080x1350, 4:5).
  * Clean white/warm Shopee-themed promo poster card with framed product image,
- * big strikethrough + promo price block, discount badge, and bottom CTA bar.
+ * big strikethrough + promo price block, and discount badge.
  */
 async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
   const accent = input.settings.accent_color || '#EE4D2D';
-  const watermark = input.settings.watermark_text || '';
   const hasDiscount = Boolean(input.discountPercent && input.discountPercent > 0);
   const badgeLabel = hasDiscount
     ? `HEMAT ${input.discountPercent}%`
@@ -408,7 +390,7 @@ async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
             {
               display: 'flex',
               flexDirection: 'row',
-              justifyContent: 'space-between',
+              justifyContent: 'flex-start',
               alignItems: 'flex-end',
             },
             [
@@ -457,43 +439,6 @@ async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
                     },
                     'Cek Harga di Shopee',
                   ),
-              el(
-                'div',
-                {
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-end',
-                  gap: 6,
-                },
-                [
-                  el(
-                    'div',
-                    {
-                      display: 'flex',
-                      backgroundColor: accent,
-                      color: '#FFFFFF',
-                      fontSize: 24,
-                      fontWeight: 800,
-                      letterSpacing: 0.5,
-                      padding: '12px 24px',
-                      borderRadius: 14,
-                    },
-                    input.linkMode === 'reply' ? 'CEK LINK DI KOMEN' : 'CEK LINK DI CAPTION',
-                  ),
-                  watermark
-                    ? el(
-                        'div',
-                        {
-                          display: 'flex',
-                          color: '#737373',
-                          fontSize: 22,
-                          fontWeight: 700,
-                        },
-                        watermark,
-                      )
-                    : null,
-                ],
-              ),
             ],
           ),
         ],

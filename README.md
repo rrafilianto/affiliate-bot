@@ -3,11 +3,17 @@
 Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS menggunakan **PM2** (tanpa perlu website).
 
 ## Fitur Utama
-- **Input Fleksibel via Telegram (Whitelist User ID):**
-  - Kirim **1 screenshot Shopee + link** → 9Router Vision otomatis membaca nama produk, harga coret, harga promo, & diskon, lalu bot otomatis men-crop area foto produk.
-  - Kirim **foto produk bersih + link (+ harga opsional)**, misal `https://s.shopee.co.id/xxx 250k 129k`.
-  - Kirim **album 2 gambar** (foto bersih + screenshot harga) sekaligus dengan caption berisi link Shopee.
-  - Dukung produk **diskon maupun non-diskon** (badge otomatis adaptif).
+- **Input Terstruktur + Foto Produk Asli / Carousel via Telegram (Whitelist User ID):**
+  - Kirim **1 foto produk asli** atau **album 2–10 foto (Carousel Threads & hingga 4 foto di X)** dengan format standar (`/format` untuk template siap copy):
+    ```text
+    Nama: Earbuds Wireless ANC Pro
+    Harga Asli: 299k
+    Harga Promo: 149k
+    Catatan: baterai awet 30 jam, bass mantap
+    Link: https://s.shopee.co.id/xxxx
+    ```
+  - Pada mode **Carousel**, Slide 1 otomatis dirender sebagai banner (harga/diskon) dan Slide 2 dst. tampil sebagai foto produk asli bersih.
+  - Mendukung produk **diskon maupun non-diskon** (untuk non-diskon cukup hapus baris `Harga Promo:`), serta pengiriman teks format dulu baru kirim foto/albumnya.
 - **Auto Caption & Auto Banner:**
   - Caption Threads & X dibuat otomatis oleh **9Router** (`OpenAI-compatible`) menggunakan prompt dinamis di Supabase.
   - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`):
@@ -82,10 +88,11 @@ pm2 logs shopee-affiliate-bot
 
 ## 4. Perintah Telegram
 - `/help` — Panduan cara input & semua perintah
+- `/format` — Template format pengiriman produk siap copy
 - `/antrean` — Lihat daftar antrean aktif
 - `/hapus <id>` — Hapus item dari antrean
 - `/postnow` — Posting 1 item teratas sekarang juga
 - `/report` — Tarik metrik Threads Insights & perbandingan A/B (7 hari)
 - `/test` — Tes koneksi Supabase, AI 9Router (Caption & Vision), dan akses + izin Threads API (bisa `/test ai` atau `/test threads`)
 - `/cleanup` — Bersihkan draft menggantung (>24 jam) & file Storage post lama (>14 hari) secara manual
-- `/setting` — Lihat & ubah pengaturan dinamis (timezone, jadwal, jitter, banner, link_mode, caption_style, topic_tag, watermark, warna, prompt, template reply)
+- `/setting` — Lihat & ubah pengaturan dinamis (timezone, jadwal, jitter, banner, link_mode, caption_style, topic_tag, warna, prompt, template reply)

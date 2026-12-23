@@ -13,7 +13,7 @@ export function escapeHtml(input: string): string {
 
 export function buildDraftPreviewCaption(
   item: QueueItem,
-  options?: { duplicateWarning?: string | null; croppedNotice?: boolean },
+  options?: { duplicateWarning?: string | null },
 ): string {
   const priceLine =
     item.promo_price && item.original_price && item.original_price > item.promo_price
@@ -22,6 +22,7 @@ export function buildDraftPreviewCaption(
         ? `<b>${formatRupiah(item.promo_price)}</b>`
         : '<i>Tanpa info harga</i>';
 
+  const extraCount = item.extra_image_public_urls?.length ?? 0;
   const lines = [
     `📝 <b>Preview Draft #${item.id}</b>`,
     `📦 <b>${escapeHtml(item.product_name)}</b>`,
@@ -30,9 +31,12 @@ export function buildDraftPreviewCaption(
     `✍️ Caption: <b>${item.caption_style}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
   ];
 
-  if (options?.croppedNotice) {
-    lines.push('✂️ <i>Screenshot Shopee otomatis di-crop ke area foto produk.</i>');
+  if (extraCount > 0) {
+    lines.push(
+      `🖼 Carousel: <b>${1 + extraCount} foto</b> (Slide 1 banner + ${extraCount} foto asli)`,
+    );
   }
+
   if (options?.duplicateWarning) {
     lines.push(`⚠️ <i>${escapeHtml(options.duplicateWarning)}</i>`);
   }
@@ -68,19 +72,36 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text('❌ Batal', `cancel:${item.id}`);
 }
 
+export function formatTemplateMessage(): string {
+  return [
+    '📋 <b>Format Pengiriman Produk (Tap untuk Copy)</b>',
+    '',
+    '<b>1️⃣ Produk Diskon (kirim bersama 1 foto produk asli atau album 2–10 foto untuk Carousel):</b>',
+    '<pre>Nama: Earbuds Wireless ANC Pro\nHarga Asli: 299k\nHarga Promo: 149k\nCatatan: baterai awet 30 jam, bass mantap\nLink: https://s.shopee.co.id/xxxx</pre>',
+    '',
+    '<b>2️⃣ Produk Tanpa Diskon:</b>',
+    '<pre>Nama: Botol Minum Vacuum 1 Liter\nHarga Asli: 89k\nCatatan: tahan dingin 12 jam, anti bocor\nLink: https://s.shopee.co.id/xxxx</pre>',
+    '',
+    '<b>Catatan:</b>',
+    '• Wajib diisi: <b>Nama</b> &amp; <b>Link</b>',
+    '• Opsional: <b>Harga Asli</b>, <b>Harga Promo</b>, <b>Catatan</b> (bahan AI tulis caption)',
+    '• <b>Carousel (2–10 foto):</b> Slide 1 otomatis jadi banner (harga/diskon), Slide 2 dst. tampil sebagai foto asli bersih.',
+    '• Boleh kirim <b>foto/album + caption format</b> sekaligus, atau kirim <b>teks format dulu</b> baru kirim foto/albumnya.',
+  ].join('\n');
+}
+
 export function formatHelpMessage(settings: BotSettings): string {
   return [
     '🤖 <b>Shopee Affiliate Bot — Panduan & Perintah</b>',
     '',
     '<b>📥 Cara Tambah Produk ke Antrean:</b>',
-    '1️⃣ <b>Screenshot Shopee + Link:</b> Kirim 1 screenshot halaman produk Shopee dengan caption berisi link affiliate Shopee. AI Vision otomatis baca nama & harga + auto-crop foto produk.',
-    '2️⃣ <b>Foto Produk Bersih + Link (+ Harga Opsional):</b> Kirim foto produk + caption seperti:',
-    '<code>https://s.shopee.co.id/xxxx 250k 129k</code>',
-    '3️⃣ <b>Album 2 Gambar:</b> Kirim 2 gambar sekaligus (foto bersih + screenshot harga) dengan caption berisi link Shopee.',
-    '4️⃣ <b>Kirim Link Dulu:</b> Kirim teks link Shopee saja → bot akan minta Anda kirim fotonya di pesan berikutnya.',
+    'Kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto (Carousel)</b> dengan caption sesuai format (ketik /format untuk template siap copy):',
+    '<pre>Nama: Earbuds Wireless ANC Pro\nHarga Asli: 299k\nHarga Promo: 149k\nCatatan: baterai awet 30 jam\nLink: https://s.shopee.co.id/xxxx</pre>',
+    '<i>(Boleh juga kirim teks format dulu lalu kirim foto produknya di pesan berikutnya. Jika tidak diskon, hapus baris Harga Promo.)</i>',
     '',
     '<b>🛠 Daftar Perintah:</b>',
     '• /help — Tampilkan panduan ini',
+    '• /format — Template format pengiriman produk siap copy',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
@@ -115,11 +136,13 @@ export function formatQueueListMessage(
   items.forEach((item, idx) => {
     const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
     const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
+    const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+    const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
     lines.push(
       `${idx + 1}. <b>#${item.id}</b> ${escapeHtml(item.product_name.slice(0, 55))}`,
     );
     lines.push(
-      `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`,
+      `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
     );
   });
 
@@ -177,7 +200,6 @@ export function formatSettingsMessage(settings: BotSettings): string {
     `• <code>link_mode</code>: <b>${settings.default_link_mode}</b>`,
     `• <code>caption_style</code>: <b>${settings.default_caption_style}</b>`,
     `• <code>topic_tag</code>: <b>${settings.default_use_topic_tag ? 'on' : 'off'}</b>`,
-    `• <code>watermark</code>: <b>${escapeHtml(settings.watermark_text)}</b>`,
     `• <code>accent_color</code>: <b>${escapeHtml(settings.accent_color)}</b>`,
     `• <code>no_discount_badge</code>: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     `• <code>reply_templates</code>: <b>${settings.reply_templates.length} variasi aktif</b>`,
@@ -192,7 +214,6 @@ export function formatSettingsMessage(settings: BotSettings): string {
     '<code>/setting link_mode caption</code> (atau <code>reply</code>)',
     '<code>/setting caption_style santai</code> (<code>santai</code> | <code>to_the_point</code> | <code>variatif</code>)',
     '<code>/setting topic_tag on</code> (atau <code>off</code>)',
-    '<code>/setting watermark @radardiskon_id</code>',
     '<code>/setting accent_color #EE4D2D</code>',
     '<code>/setting no_discount_badge WORTH IT</code>',
     '<code>/setting prompt santai Instruksi baru...</code>',

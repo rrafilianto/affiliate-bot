@@ -223,33 +223,86 @@ export class ThreadsPublisher implements SocialPublisher {
   async publish(item: QueueItem, settings: BotSettings): Promise<PublishResult> {
     const { accessToken, userId } = await resolveThreadsCredentials();
 
-    // 1. Create IMAGE media container
-    const params = new URLSearchParams({
-      media_type: 'IMAGE',
-      image_url: item.banner_public_url,
-      text: item.caption_threads,
-      access_token: accessToken,
-    });
-
     const safeTopicTag = item.use_topic_tag ? sanitizeThreadsTopicTag(item.topic_tag) : null;
-    if (safeTopicTag) {
-      params.set('topic_tag', safeTopicTag);
+    const allImageUrls = [
+      item.banner_public_url,
+      ...(item.extra_image_public_urls ?? []),
+    ]
+      .filter((u) => Boolean(u && u.trim()))
+      .slice(0, 20);
+
+    let mainContainerId: string;
+
+    if (allImageUrls.length >= 2) {
+      // 3-step CAROUSEL flow (2..20 images)
+      // Step 1: Create individual child containers with is_carousel_item=true
+      const childIds: string[] = [];
+      for (const imgUrl of allImageUrls) {
+        const childParams = new URLSearchParams({
+          media_type: 'IMAGE',
+          image_url: imgUrl,
+          is_carousel_item: 'true',
+          access_token: accessToken,
+        });
+        const childRes = await threadsFetch<{ id: string }>(
+          `${THREADS_API_BASE}/${userId}/threads`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: childParams.toString(),
+          },
+        );
+        await waitForContainerReady(childRes.id, accessToken);
+        childIds.push(childRes.id);
+      }
+
+      // Step 2: Create parent CAROUSEL container referencing children
+      const parentParams = new URLSearchParams({
+        media_type: 'CAROUSEL',
+        children: childIds.join(','),
+        text: item.caption_threads,
+        access_token: accessToken,
+      });
+      if (safeTopicTag) {
+        parentParams.set('topic_tag', safeTopicTag);
+      }
+
+      const parentRes = await threadsFetch<{ id: string }>(
+        `${THREADS_API_BASE}/${userId}/threads`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: parentParams.toString(),
+        },
+      );
+      await waitForContainerReady(parentRes.id, accessToken);
+      mainContainerId = parentRes.id;
+    } else {
+      // 2-step single IMAGE flow
+      const params = new URLSearchParams({
+        media_type: 'IMAGE',
+        image_url: allImageUrls[0],
+        text: item.caption_threads,
+        access_token: accessToken,
+      });
+      if (safeTopicTag) {
+        params.set('topic_tag', safeTopicTag);
+      }
+
+      const createRes = await threadsFetch<{ id: string }>(
+        `${THREADS_API_BASE}/${userId}/threads`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        },
+      );
+      await waitForContainerReady(createRes.id, accessToken);
+      mainContainerId = createRes.id;
     }
 
-    const createRes = await threadsFetch<{ id: string }>(
-      `${THREADS_API_BASE}/${userId}/threads`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString(),
-      },
-    );
-
-    // 2. Wait until Threads finishes downloading & processing the banner image
-    await waitForContainerReady(createRes.id, accessToken);
-
-    // 3. Publish main post
-    const postId = await publishContainer(userId, createRes.id, accessToken);
+    // 3. Publish main post (single IMAGE or CAROUSEL)
+    const postId = await publishContainer(userId, mainContainerId, accessToken);
 
     // Fetch permalink if available
     let postUrl: string | null = null;

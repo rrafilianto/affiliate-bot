@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildDraftPreviewCaption } from './formatters.js';
-import { sanitizeThreadsTopicTag } from '../services/ai.service.js';
+import { adaptCaptionForLinkMode, sanitizeThreadsTopicTag } from '../services/ai.service.js';
 import type { QueueItem } from '../types/index.js';
 
 describe('formatters & sanitization', () => {
@@ -20,6 +20,8 @@ describe('formatters & sanitization', () => {
       source_image_path: 'sources/a.png',
       banner_image_path: 'rendered/a.png',
       banner_public_url: 'https://example.com/a.png',
+      extra_image_paths: ['extras/b.png', 'extras/c.png'],
+      extra_image_public_urls: ['https://example.com/b.png', 'https://example.com/c.png'],
       caption_threads: longCaption,
       caption_x: 'Short',
       banner_style: 'B',
@@ -37,6 +39,7 @@ describe('formatters & sanitization', () => {
 
     const html = buildDraftPreviewCaption(item);
     expect(html.length).toBeLessThanOrEqual(1024);
+    expect(html).toContain('Carousel: <b>3 foto</b>');
     expect(html.endsWith('…')).toBe(true);
     // Ensure balanced <b> and </b> tags
     const openB = (html.match(/<b>/g) ?? []).length;
@@ -47,5 +50,19 @@ describe('formatters & sanitization', () => {
   it('sanitizes Threads topic_tag forbidden characters (#, ., &)', () => {
     expect(sanitizeThreadsTopicTag('#Gadget & Tech. Murah!')).toBe('Gadget Tech Murah!');
     expect(sanitizeThreadsTopicTag('   ')).toBeNull();
+  });
+
+  it('preserves main caption body when toggling link mode between reply and caption', () => {
+    const url = 'https://s.shopee.co.id/abc123';
+    const initialReplyCaption =
+      'Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\nLink-nya saya taruh di komentar ya 👇';
+
+    const asCaption = adaptCaptionForLinkMode(initialReplyCaption, url, 'caption', 495);
+    expect(asCaption).toBe(`Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\n${url}`);
+
+    const backToReply = adaptCaptionForLinkMode(asCaption, url, 'reply', 495);
+    expect(backToReply).toBe(
+      'Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\nLink-nya di kolom komentar ya 👇',
+    );
   });
 });

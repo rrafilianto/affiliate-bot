@@ -258,6 +258,7 @@ export async function clearStoragePathsOnQueueItems(ids: number[]): Promise<numb
     .update({
       source_image_path: '',
       banner_image_path: '',
+      extra_image_paths: [],
     })
     .in('id', ids)
     .in('status', ['posted', 'cancelled'])

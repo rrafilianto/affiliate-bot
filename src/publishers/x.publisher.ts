@@ -32,12 +32,27 @@ export class XPublisher implements SocialPublisher {
       accessSecret: env.X_ACCESS_SECRET,
     });
 
-    const imageBuffer = await downloadImageFromStorage(item.banner_image_path);
-    const mediaId = await client.v1.uploadMedia(imageBuffer, { mimeType: 'image/png' });
+    // X allows up to 4 images per tweet
+    const imagePaths = [item.banner_image_path, ...(item.extra_image_paths ?? [])]
+      .filter((p) => Boolean(p && p.trim()))
+      .slice(0, 4);
+
+    const mediaIds: string[] = [];
+    for (const imgPath of imagePaths) {
+      const imageBuffer = await downloadImageFromStorage(imgPath);
+      const mediaId = await client.v1.uploadMedia(imageBuffer, { mimeType: 'image/png' });
+      mediaIds.push(mediaId);
+    }
+
+    const mediaTuple = mediaIds as
+      | [string]
+      | [string, string]
+      | [string, string, string]
+      | [string, string, string, string];
 
     const tweetRes = await client.v2.tweet({
       text: item.caption_x,
-      media: { media_ids: [mediaId] },
+      media: { media_ids: mediaTuple },
     });
 
     const postId = tweetRes.data.id;

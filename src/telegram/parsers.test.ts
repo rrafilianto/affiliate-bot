@@ -3,8 +3,8 @@ import {
   calculateDiscountPercent,
   extractShopeeUrl,
   formatRupiah,
-  parseManualInput,
   parsePriceToken,
+  parseProductSubmissionText,
 } from './parsers.js';
 
 describe('parsers', () => {
@@ -25,20 +25,55 @@ describe('parsers', () => {
     expect(parsePriceToken('Rp129.000')).toBe(129_000);
   });
 
-  it('parses manual message with link, product hint, and two prices', () => {
-    const res = parseManualInput('TWS Bluetooth ANC https://s.shopee.co.id/abc123 250k -> 129k');
+  it('parses Opsi 1 labeled format with discount and notes', () => {
+    const input = [
+      'Nama: Earbuds Wireless ANC Pro',
+      'Harga Asli: 299k',
+      'Harga Promo: 149k',
+      'Catatan: baterai awet 30 jam, bass mantap',
+      'Link: https://s.shopee.co.id/abc123',
+    ].join('\n');
+
+    const res = parseProductSubmissionText(input);
+    expect(res.productName).toBe('Earbuds Wireless ANC Pro');
+    expect(res.originalPrice).toBe(299_000);
+    expect(res.promoPrice).toBe(149_000);
+    expect(res.discountPercent).toBe(50);
+    expect(res.notes).toBe('baterai awet 30 jam, bass mantap');
     expect(res.shopeeUrl).toBe('https://s.shopee.co.id/abc123');
-    expect(res.originalPrice).toBe(250_000);
-    expect(res.promoPrice).toBe(129_000);
-    expect(res.discountPercent).toBe(48);
-    expect(res.productNameHint).toBe('TWS Bluetooth ANC');
   });
 
-  it('handles single price without discount', () => {
-    const res = parseManualInput('https://s.shopee.co.id/xyz999 Rp85.000');
+  it('parses Opsi 1 labeled format for non-discount product (only Harga Asli)', () => {
+    const input = [
+      'Nama: Botol Minum Vacuum 1L',
+      'Harga Asli: Rp89.000',
+      'Link: https://s.shopee.co.id/xyz999',
+    ].join('\n');
+
+    const res = parseProductSubmissionText(input);
+    expect(res.productName).toBe('Botol Minum Vacuum 1L');
     expect(res.originalPrice).toBeNull();
-    expect(res.promoPrice).toBe(85_000);
+    expect(res.promoPrice).toBe(89_000);
     expect(res.discountPercent).toBeNull();
+    expect(res.shopeeUrl).toBe('https://s.shopee.co.id/xyz999');
+  });
+
+  it('supports friendly aliases (Harga: 299k -> 149k and Normal/Promo) and unlabeled quick format', () => {
+    const arrowRes = parseProductSubmissionText(
+      'Nama: Kipas Mini Portable\nHarga: 120k -> 60k\nLink: https://s.shopee.co.id/kipas1',
+    );
+    expect(arrowRes.originalPrice).toBe(120_000);
+    expect(arrowRes.promoPrice).toBe(60_000);
+    expect(arrowRes.discountPercent).toBe(50);
+
+    const quickRes = parseProductSubmissionText(
+      'Powerbank 20000mAh Fast Charging\n250k -> 125k\nhttps://s.shopee.co.id/pb20k',
+    );
+    expect(quickRes.productName).toBe('Powerbank 20000mAh Fast Charging');
+    expect(quickRes.originalPrice).toBe(250_000);
+    expect(quickRes.promoPrice).toBe(125_000);
+    expect(quickRes.discountPercent).toBe(50);
+    expect(quickRes.shopeeUrl).toBe('https://s.shopee.co.id/pb20k');
   });
 
   it('calculates discount percent and formats rupiah', () => {

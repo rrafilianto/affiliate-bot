@@ -1,16 +1,20 @@
-export interface ParsedManualInput {
-  shopeeUrl: string | null;
+export interface ParsedProductInput {
+  productName: string | null;
   originalPrice: number | null;
   promoPrice: number | null;
   discountPercent: number | null;
-  productNameHint: string | null;
-  rawNotes: string;
+  category: string | null;
+  notes: string | null;
+  shopeeUrl: string | null;
 }
 
 const SHOPEE_URL_RE =
   /https?:\/\/(?:www\.)?(?:s\.shopee\.co\.id|shope\.ee|shopee\.co\.id|shp\.ee)\/[^\s<>()]+/i;
 
 const GENERIC_URL_RE = /https?:\/\/[^\s<>()]+/i;
+
+const PRICE_PATTERN =
+  /(?:rp\.?\s*)?(?:\d+(?:[.,]\d+)?\s*(?:jt|juta|k|rb|ribu)|\d{1,3}(?:[.,]\d{3})+|\b\d{4,9}\b)/gi;
 
 export function extractShopeeUrl(text: string): string | null {
   const shopeeMatch = text.match(SHOPEE_URL_RE);
@@ -39,21 +43,18 @@ export function parsePriceToken(token: string): number | null {
   const normalized = token.trim().toLowerCase().replace(/^rp\.?\s*/i, '');
   if (!normalized) return null;
 
-  // Suffix: jt / juta
   const jtMatch = normalized.match(/^(\d+(?:[.,]\d+)?)\s*(?:jt|juta)$/);
   if (jtMatch) {
     const val = Number(jtMatch[1].replace(',', '.'));
     return Number.isFinite(val) ? Math.round(val * 1_000_000) : null;
   }
 
-  // Suffix: k / rb / ribu
   const kMatch = normalized.match(/^(\d+(?:[.,]\d+)?)\s*(?:k|rb|ribu)$/);
   if (kMatch) {
     const val = Number(kMatch[1].replace(',', '.'));
     return Number.isFinite(val) ? Math.round(val * 1_000) : null;
   }
 
-  // Plain formatted IDR number (e.g. 129.000, 1.250.000, 129000)
   const plainMatch = normalized.match(/^(\d{1,3}(?:[.,]\d{3})+|\d{4,9})$/);
   if (plainMatch) {
     const digits = plainMatch[1].replace(/[.,]/g, '');
@@ -62,6 +63,18 @@ export function parsePriceToken(token: string): number | null {
   }
 
   return null;
+}
+
+function extractPricesFromText(text: string): number[] {
+  const matches = [...text.matchAll(PRICE_PATTERN)];
+  const prices: number[] = [];
+  for (const m of matches) {
+    const parsed = parsePriceToken(m[0]);
+    if (parsed !== null) {
+      prices.push(parsed);
+    }
+  }
+  return prices;
 }
 
 export function calculateDiscountPercent(
@@ -80,67 +93,183 @@ export function formatRupiah(amount: number | null | undefined): string {
   return `Rp${Math.round(amount).toLocaleString('id-ID')}`;
 }
 
-/**
- * Extracts Shopee URL, optional manual price hints (e.g. "250k -> 129k" or "Rp199.000 99.000"),
- * and any remaining product name / notes from a Telegram message caption or text.
- */
-export function parseManualInput(rawText: string): ParsedManualInput {
-  const text = rawText.trim();
-  const shopeeUrl = extractShopeeUrl(text);
-
-  // Strip the URL before searching for prices so numbers in URLs don't get parsed
-  const withoutUrl = shopeeUrl ? text.replace(shopeeUrl, ' ').trim() : text;
-
-  const pricePattern =
-    /(?:rp\.?\s*)?(?:\d+(?:[.,]\d+)?\s*(?:jt|juta|k|rb|ribu)|\d{1,3}(?:[.,]\d{3})+|\b\d{4,9}\b)/gi;
-
-  const matches = [...withoutUrl.matchAll(pricePattern)];
-  const parsedPrices: number[] = [];
-
-  for (const m of matches) {
-    const parsed = parsePriceToken(m[0]);
-    if (parsed !== null) {
-      parsedPrices.push(parsed);
-    }
+function normalizePrices(
+  originalPrice: number | null,
+  promoPrice: number | null,
+): { originalPrice: number | null; promoPrice: number | null; discountPercent: number | null } {
+  // If user only filled Harga Asli (for non-discount product), show it as active price with no strikethrough
+  if (originalPrice !== null && promoPrice === null) {
+    return { originalPrice: null, promoPrice: originalPrice, discountPercent: null };
   }
+  if (originalPrice !== null && promoPrice !== null) {
+    if (originalPrice === promoPrice) {
+      return { originalPrice: null, promoPrice, discountPercent: null };
+    }
+    const high = Math.max(originalPrice, promoPrice);
+    const low = Math.min(originalPrice, promoPrice);
+    return {
+      originalPrice: high,
+      promoPrice: low,
+      discountPercent: calculateDiscountPercent(high, low),
+    };
+  }
+  return { originalPrice: null, promoPrice, discountPercent: null };
+}
 
+/**
+ * Parses structured Telegram product submission (Opsi 1 primary format):
+ *   Nama: Earbuds Wireless ANC Pro
+ *   Harga Asli: 299k
+ *   Harga Promo: 149k
+ *   Catatan: baterai awet 30 jam
+ *   Link: https://s.shopee.co.id/xxxx
+ *
+ * Also supports friendly aliases (Normal/Promo, Harga: 299k -> 149k, Harga: 149k, Kategori:)
+ * and compact unlabeled multiline format:
+ *   Earbuds Wireless ANC Pro
+ *   299k -> 149k
+ *   https://s.shopee.co.id/xxxx
+ */
+export function parseProductSubmissionText(rawText: string): ParsedProductInput {
+  const text = rawText.trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  let productName: string | null = null;
   let originalPrice: number | null = null;
   let promoPrice: number | null = null;
+  let category: string | null = null;
+  const noteParts: string[] = [];
+  let shopeeUrl = extractShopeeUrl(text);
 
-  if (parsedPrices.length >= 2) {
-    // If two prices provided, treat the higher one as original and the lower as promo
-    const [p1, p2] = parsedPrices;
-    if (p1 > p2) {
-      originalPrice = p1;
-      promoPrice = p2;
-    } else if (p2 > p1) {
-      originalPrice = p2;
-      promoPrice = p1;
-    } else {
-      promoPrice = p1;
+  const unlabeledLines: string[] = [];
+  let hasAnyLabeledField = false;
+
+  for (const line of lines) {
+    const labelMatch = line.match(/^([a-zA-Z\s]{2,20})\s*:\s*(.*)$/);
+    if (labelMatch) {
+      const key = labelMatch[1].trim().toLowerCase().replace(/\s+/g, ' ');
+      const val = labelMatch[2].trim();
+
+      if (['nama', 'nama produk', 'produk', 'judul', 'item'].includes(key)) {
+        hasAnyLabeledField = true;
+        if (val) productName = val;
+        continue;
+      }
+
+      if (['harga asli', 'harga normal', 'normal', 'asli'].includes(key)) {
+        hasAnyLabeledField = true;
+        const prices = extractPricesFromText(val);
+        if (prices.length >= 1) originalPrice = prices[0];
+        continue;
+      }
+
+      if (['harga promo', 'promo', 'harga diskon'].includes(key)) {
+        hasAnyLabeledField = true;
+        const prices = extractPricesFromText(val);
+        if (prices.length >= 1) promoPrice = prices[0];
+        continue;
+      }
+
+      if (['harga', 'price'].includes(key)) {
+        hasAnyLabeledField = true;
+        const prices = extractPricesFromText(val);
+        if (prices.length >= 2) {
+          originalPrice = Math.max(prices[0], prices[1]);
+          promoPrice = Math.min(prices[0], prices[1]);
+        } else if (prices.length === 1) {
+          promoPrice = prices[0];
+        }
+        continue;
+      }
+
+      if (['catatan', 'note', 'notes', 'deskripsi', 'keunggulan', 'info'].includes(key)) {
+        hasAnyLabeledField = true;
+        if (val) noteParts.push(val);
+        continue;
+      }
+
+      if (['kategori', 'category'].includes(key)) {
+        hasAnyLabeledField = true;
+        if (val) category = val;
+        continue;
+      }
+
+      if (['link', 'url', 'shopee', 'link shopee'].includes(key)) {
+        hasAnyLabeledField = true;
+        const urlInVal = extractShopeeUrl(val);
+        if (urlInVal) shopeeUrl = urlInVal;
+        continue;
+      }
     }
-  } else if (parsedPrices.length === 1) {
-    promoPrice = parsedPrices[0];
+
+    unlabeledLines.push(line);
   }
 
-  // Extract a clean product name hint (remove price tokens & separator arrows)
-  let hint = withoutUrl
-    .replace(pricePattern, ' ')
-    .replace(/->|=>|→|>|\|/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // Fallback parsing for unlabeled lines (quick format without labels)
+  if (!hasAnyLabeledField && unlabeledLines.length > 0) {
+    for (const line of unlabeledLines) {
+      const urlInLine = extractShopeeUrl(line);
+      const lineWithoutUrl = urlInLine ? line.replace(urlInLine, ' ').trim() : line;
+      if (!lineWithoutUrl) continue;
 
-  // Ignore very short leftovers like "harga" or "rp"
-  if (hint.length < 4) {
-    hint = '';
+      const prices = extractPricesFromText(lineWithoutUrl);
+      const leftover = lineWithoutUrl
+        .replace(PRICE_PATTERN, ' ')
+        .replace(/->|=>|→|>|\|/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      // Pure price line (e.g. "299k -> 149k" or "Rp89.000")
+      if (prices.length > 0 && leftover.length < 3) {
+        if (prices.length >= 2) {
+          originalPrice = Math.max(prices[0], prices[1]);
+          promoPrice = Math.min(prices[0], prices[1]);
+        } else if (promoPrice === null) {
+          promoPrice = prices[0];
+        }
+        continue;
+      }
+
+      // First descriptive line becomes productName
+      if (!productName) {
+        if (prices.length > 0 && originalPrice === null && promoPrice === null) {
+          if (prices.length >= 2) {
+            originalPrice = Math.max(prices[0], prices[1]);
+            promoPrice = Math.min(prices[0], prices[1]);
+          } else {
+            promoPrice = prices[0];
+          }
+          productName = leftover.length >= 3 ? leftover : lineWithoutUrl;
+        } else {
+          productName = lineWithoutUrl;
+        }
+      } else {
+        noteParts.push(lineWithoutUrl);
+      }
+    }
+  } else if (hasAnyLabeledField && unlabeledLines.length > 0) {
+    // Allow extra notes lines under labeled format (ignoring pure URL lines)
+    for (const line of unlabeledLines) {
+      const urlInLine = extractShopeeUrl(line);
+      const lineWithoutUrl = urlInLine ? line.replace(urlInLine, ' ').trim() : line;
+      if (lineWithoutUrl) {
+        noteParts.push(lineWithoutUrl);
+      }
+    }
   }
+
+  const normalized = normalizePrices(originalPrice, promoPrice);
 
   return {
+    productName: productName ? productName.replace(/\s+/g, ' ').trim() : null,
+    originalPrice: normalized.originalPrice,
+    promoPrice: normalized.promoPrice,
+    discountPercent: normalized.discountPercent,
+    category,
+    notes: noteParts.length > 0 ? noteParts.join('\n') : null,
     shopeeUrl,
-    originalPrice,
-    promoPrice,
-    discountPercent: calculateDiscountPercent(originalPrice, promoPrice),
-    productNameHint: hint || null,
-    rawNotes: withoutUrl,
   };
 }

@@ -149,6 +149,63 @@ function fitCaptionWithUrl(caption: string, url: string, maxLen: number): string
   return body ? `${body}\n\n${url}` : url;
 }
 
+const REPLY_CTA_PATTERN = /(?:link|tautan)[^\n]*(?:komen|komentar|reply|balasan|bawah)/i;
+const TRAILING_LINK_LEAD_PATTERN =
+  /(?:^|\n)[^\n]{0,60}(?:link|cek\s+di\s+sini|beli\s+di\s+sini|checkout\s+di\s+sini|produknya\s+di\s+sini)[:\s👉👇⬇️➡️-]*$/i;
+
+/**
+ * Deterministically adapts an existing caption when switching between `reply` and `caption`
+ * link modes without re-running the LLM, preserving the user's approved copy.
+ */
+export function adaptCaptionForLinkMode(
+  caption: string,
+  shopeeUrl: string,
+  targetLinkMode: LinkMode,
+  maxLen: number,
+): string {
+  let body = caption.replaceAll(shopeeUrl, '').trim();
+
+  if (targetLinkMode === 'caption') {
+    // Strip trailing reply/comment CTA line if present
+    const lines = body.split('\n');
+    while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+      lines.pop();
+    }
+    if (lines.length > 1 && REPLY_CTA_PATTERN.test(lines[lines.length - 1])) {
+      lines.pop();
+      body = lines.join('\n').trim();
+    } else if (lines.length > 0) {
+      // Handle single-paragraph caption where reply CTA is the last sentence
+      const lastLine = lines[lines.length - 1];
+      const strippedInline = lastLine
+        .replace(/(?:^|[.!?]\s+)[^.!?]*(?:link|tautan)[^.!?]*(?:komen|komentar|reply|balasan|bawah)[^.!?]*$/i, (m) => {
+          const leadPunct = m.match(/^[.!?]/);
+          return leadPunct ? leadPunct[0] : '';
+        })
+        .trim();
+      if (strippedInline.length > 0) {
+        lines[lines.length - 1] = strippedInline;
+        body = lines.join('\n').trim();
+      }
+    }
+
+    return fitCaptionWithUrl(body, shopeeUrl, maxLen);
+  }
+
+  // targetLinkMode === 'reply': remove URL & any dangling lead-in label, then add compact reply CTA
+  body = body.replace(TRAILING_LINK_LEAD_PATTERN, '').trim();
+  const replyCta = 'Link-nya di kolom komentar ya 👇';
+
+  if (REPLY_CTA_PATTERN.test(body)) {
+    return body.slice(0, maxLen);
+  }
+
+  const maxBodyLen = Math.max(20, maxLen - replyCta.length - 2);
+  const trimmedBody =
+    body.length > maxBodyLen ? `${body.slice(0, maxBodyLen - 1).trim()}…` : body;
+  return trimmedBody ? `${trimmedBody}\n\n${replyCta}` : replyCta;
+}
+
 export function sanitizeThreadsTopicTag(raw: string | null | undefined): string | null {
   if (!raw) return null;
   // Threads API forbids '.' and '&' in topic_tag, max 50 chars

@@ -16,7 +16,10 @@ import {
   downloadImageFromStorage,
   uploadImageToStorage,
 } from '../db/storage.repo.js';
-import { extractProductFromImage, generateAffiliateCaptions } from '../services/ai.service.js';
+import {
+  adaptCaptionForLinkMode,
+  generateAffiliateCaptions,
+} from '../services/ai.service.js';
 import { prepareProductImage } from '../services/image.service.js';
 import { renderBannerPng } from '../services/banner.service.js';
 import { publishNextFromQueue, publishSpecificItem } from '../services/publish.service.js';
@@ -35,11 +38,12 @@ import {
   formatHelpMessage,
   formatQueueListMessage,
   formatSettingsMessage,
+  formatTemplateMessage,
 } from './formatters.js';
-import { calculateDiscountPercent, parseManualInput } from './parsers.js';
+import { formatRupiah, parseProductSubmissionText, type ParsedProductInput } from './parsers.js';
 
-interface PendingLinkSession {
-  shopeeUrl: string;
+interface PendingSubmissionSession {
+  parsed: ParsedProductInput;
   rawText: string;
   expiresAt: number;
 }
@@ -47,12 +51,12 @@ interface PendingLinkSession {
 interface MediaGroupBuffer {
   chatId: number;
   userId: number;
-  photos: Array<{ fileId: string; width: number; height: number }>;
+  photos: Array<{ messageId: number; fileId: string }>;
   caption: string;
   timer: ReturnType<typeof setTimeout>;
 }
 
-const pendingLinks = new Map<number, PendingLinkSession>();
+const pendingSubmissions = new Map<number, PendingSubmissionSession>();
 const mediaGroups = new Map<string, MediaGroupBuffer>();
 
 async function downloadTelegramFile(bot: Bot, fileId: string): Promise<Buffer> {
@@ -73,163 +77,137 @@ async function processProductSubmission(
   bot: Bot,
   chatId: number,
   userId: number,
-  photos: Array<{ fileId: string; width: number; height: number }>,
+  photoFileIds: string[],
   rawCaption: string,
 ): Promise<void> {
-  const parsed = parseManualInput(rawCaption);
-  const pending = pendingLinks.get(userId);
-  let shopeeUrl = parsed.shopeeUrl;
-  let combinedNotes = rawCaption;
+  const pending = pendingSubmissions.get(userId);
+  let combinedText = rawCaption.trim();
 
-  if (!shopeeUrl && pending && pending.expiresAt > Date.now()) {
-    shopeeUrl = pending.shopeeUrl;
-    combinedNotes = `${pending.rawText} ${rawCaption}`.trim();
-    pendingLinks.delete(userId);
+  if (pending && pending.expiresAt > Date.now()) {
+    combinedText = combinedText ? `${pending.rawText}\n${combinedText}` : pending.rawText;
   }
 
-  if (!shopeeUrl) {
+  const parsed = parseProductSubmissionText(combinedText);
+  const missingFields: string[] = [];
+  if (!parsed.productName) missingFields.push('<b>Nama</b>');
+  if (!parsed.shopeeUrl) missingFields.push('<b>Link</b>');
+
+  if (missingFields.length > 0) {
     await bot.api.sendMessage(
       chatId,
-      '⚠️ Link Shopee belum ditemukan.\nKirim ulang foto dengan caption berisi link Shopee, atau kirim link Shopee dulu lalu kirim fotonya.',
+      `⚠️ Format belum lengkap — bagian ${missingFields.join(' & ')} belum ditemukan.\n\n${formatTemplateMessage()}`,
+      { parse_mode: 'HTML' },
     );
     return;
   }
 
+  pendingSubmissions.delete(userId);
+  const productName = parsed.productName!;
+  const shopeeUrl = parsed.shopeeUrl!;
+  const cappedFileIds = photoFileIds.slice(0, 10);
+  const isCarousel = cappedFileIds.length >= 2;
+
   const statusMsg = await bot.api.sendMessage(
     chatId,
-    '⏳ Sedang membaca info produk (9Router Vision), membuat caption, dan merender banner…',
+    isCarousel
+      ? `⏳ Sedang memproses Carousel (${cappedFileIds.length} foto), membuat caption (9Router), & merender banner Slide 1…`
+      : '⏳ Sedang membuat caption (9Router) dan merender banner dari foto asli…',
   );
 
   try {
     const settings = await getSettings();
-    const manualParsed = parseManualInput(combinedNotes);
-
-    // Download all attached photos (1 photo or 2-photo album)
-    const downloaded = await Promise.all(
-      photos.slice(0, 2).map(async (p) => ({
-        ...p,
-        buffer: await downloadTelegramFile(bot, p.fileId),
-        aspectRatio: p.height / Math.max(p.width, 1),
-      })),
+    const rawBuffers = await Promise.all(
+      cappedFileIds.map((fileId) => downloadTelegramFile(bot, fileId)),
     );
 
-    // If 2-photo album: pick taller image (screenshot) for Vision price reading,
-    // and squarer image (clean product photo) for banner visual!
-    let visionPhoto = downloaded[0];
-    let displayPhoto = downloaded[0];
-    if (downloaded.length >= 2) {
-      const sortedByTallness = [...downloaded].sort((a, b) => b.aspectRatio - a.aspectRatio);
-      visionPhoto = sortedByTallness[0];
-      displayPhoto = sortedByTallness[sortedByTallness.length - 1];
-    }
+    // 1. Prepare Slide 1 original photo cleanly (no screenshot cropping)
+    const preparedSlide1 = await prepareProductImage(rawBuffers[0]);
 
-    // 1. Extract product info via 9Router Vision (graceful fallback to manual hints if Vision fails)
-    let extractedName = manualParsed.productNameHint ?? 'Produk Pilihan Shopee';
-    let originalPrice = manualParsed.originalPrice;
-    let promoPrice = manualParsed.promoPrice;
-    let discountPercent = manualParsed.discountPercent;
-    let category: string | null = null;
-    let visionSaidScreenshot = false;
-
-    try {
-      const vision = await extractProductFromImage(
-        visionPhoto.buffer,
-        'image/jpeg',
-        manualParsed.rawNotes,
-      );
-      visionSaidScreenshot = vision.isScreenshot;
-      extractedName =
-        manualParsed.productNameHint && manualParsed.productNameHint.length >= 12
-          ? manualParsed.productNameHint
-          : vision.productName;
-      // Manual price input overrides Vision if user explicitly typed prices
-      if (originalPrice === null && promoPrice === null) {
-        originalPrice = vision.originalPrice;
-        promoPrice = vision.promoPrice;
-        discountPercent = vision.discountPercent;
-      } else {
-        discountPercent = calculateDiscountPercent(originalPrice, promoPrice);
-      }
-      category = vision.category;
-    } catch (visionErr) {
-      console.warn('[processProductSubmission] Vision extraction failed, fallback to manual:', visionErr);
-    }
-
-    // 2. Prepare clean product image (auto-crop if screenshot, keep clean if already product photo)
-    const isAlbumWithSeparateCleanPhoto = downloaded.length >= 2 && displayPhoto !== visionPhoto;
-    const preparedImg = await prepareProductImage(displayPhoto.buffer, {
-      forceNoCrop: isAlbumWithSeparateCleanPhoto,
-      forceScreenshotCrop: !isAlbumWithSeparateCleanPhoto && visionSaidScreenshot
-        ? displayPhoto.aspectRatio >= 1.5
-        : undefined,
-    });
-
-    // 3. Render banner using default style (Style B Minimalis by default)
+    // 2. Render banner for Slide 1 using default style (Style B Minimalis by default)
     const bannerStyle = settings.default_banner_style;
     const linkMode = settings.default_link_mode;
     const captionStyle = settings.default_caption_style;
     const useTopicTag = settings.default_use_topic_tag;
 
     const bannerBuffer = await renderBannerPng({
-      productImageBuffer: preparedImg.buffer,
-      productName: extractedName,
-      originalPrice,
-      promoPrice,
-      discountPercent,
+      productImageBuffer: preparedSlide1.buffer,
+      productName,
+      originalPrice: parsed.originalPrice,
+      promoPrice: parsed.promoPrice,
+      discountPercent: parsed.discountPercent,
       style: bannerStyle,
-      linkMode,
       settings,
     });
 
-    // 4. Generate captions via 9Router LLM
+    // 3. Generate captions via 9Router LLM
     const captions = await generateAffiliateCaptions({
-      productName: extractedName,
-      originalPrice,
-      promoPrice,
-      discountPercent,
-      category,
+      productName,
+      originalPrice: parsed.originalPrice,
+      promoPrice: parsed.promoPrice,
+      discountPercent: parsed.discountPercent,
+      category: parsed.category,
       shopeeUrl,
       captionStyle,
       linkMode,
       useTopicTag,
       settings,
-      extraHint: manualParsed.rawNotes,
+      extraHint: parsed.notes ?? undefined,
     });
 
-    // 5. Upload source image & rendered banner to Supabase Storage
+    // 4. Upload Slide 1 source + banner, plus Slides 2..N clean original photos to Supabase Storage
     const ts = Date.now();
     const rand = Math.random().toString(36).slice(2, 7);
-    const sourceUpload = await uploadImageToStorage(
-      `sources/${ts}-${rand}.png`,
-      preparedImg.buffer,
-      'image/png',
-    );
-    const bannerUpload = await uploadImageToStorage(
-      `rendered/${ts}-${rand}-${bannerStyle}.png`,
-      bannerBuffer,
-      'image/png',
-    );
+    const [sourceUpload, bannerUpload] = await Promise.all([
+      uploadImageToStorage(`sources/${ts}-${rand}.png`, preparedSlide1.buffer, 'image/png'),
+      uploadImageToStorage(
+        `rendered/${ts}-${rand}-${bannerStyle}.png`,
+        bannerBuffer,
+        'image/png',
+      ),
+    ]);
 
-    // 6. Check duplicate URL warning (non-blocking)
+    const extraImagePaths: string[] = [];
+    const extraImagePublicUrls: string[] = [];
+
+    if (rawBuffers.length >= 2) {
+      const extraUploads = await Promise.all(
+        rawBuffers.slice(1).map(async (buf, idx) => {
+          const preparedExtra = await prepareProductImage(buf);
+          return uploadImageToStorage(
+            `extras/${ts}-${rand}-${idx + 2}.png`,
+            preparedExtra.buffer,
+            'image/png',
+          );
+        }),
+      );
+      for (const up of extraUploads) {
+        extraImagePaths.push(up.path);
+        extraImagePublicUrls.push(up.publicUrl);
+      }
+    }
+
+    // 5. Check duplicate URL warning (non-blocking)
     const duplicate = await findDuplicateShopeeUrl(shopeeUrl);
     const duplicateWarning = duplicate
       ? `Link ini mirip dengan #${duplicate.id} (status: ${duplicate.status}).`
       : null;
 
-    // 7. Save draft to Supabase DB
+    // 6. Save draft to Supabase DB
     const draft = await createQueueDraft({
       telegram_user_id: userId,
       telegram_chat_id: chatId,
       shopee_url: shopeeUrl,
-      product_name: extractedName,
-      original_price: originalPrice,
-      promo_price: promoPrice,
-      discount_percent: discountPercent,
-      category,
+      product_name: productName,
+      original_price: parsed.originalPrice,
+      promo_price: parsed.promoPrice,
+      discount_percent: parsed.discountPercent,
+      category: parsed.category,
       topic_tag: captions.topicTag,
       source_image_path: sourceUpload.path,
       banner_image_path: bannerUpload.path,
       banner_public_url: bannerUpload.publicUrl,
+      extra_image_paths: extraImagePaths,
+      extra_image_public_urls: extraImagePublicUrls,
       caption_threads: captions.threads,
       caption_x: captions.x,
       banner_style: bannerStyle,
@@ -238,12 +216,9 @@ async function processProductSubmission(
       use_topic_tag: useTopicTag,
     });
 
-    // 8. Send preview photo + inline buttons
+    // 7. Send preview photo (Slide 1) + inline buttons
     await bot.api.sendPhoto(chatId, new InputFile(bannerBuffer, `banner-${draft.id}.png`), {
-      caption: buildDraftPreviewCaption(draft, {
-        duplicateWarning,
-        croppedNotice: preparedImg.wasCroppedFromScreenshot,
-      }),
+      caption: buildDraftPreviewCaption(draft, { duplicateWarning }),
       parse_mode: 'HTML',
       reply_markup: buildDraftKeyboard(draft),
     });
@@ -310,6 +285,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await ctx.reply(formatHelpMessage(settings), { parse_mode: 'HTML' });
   });
 
+  // /format
+  bot.command('format', async (ctx) => {
+    await ctx.reply(formatTemplateMessage(), { parse_mode: 'HTML' });
+  });
+
   // /antrean
   bot.command('antrean', async (ctx) => {
     const [settings, items, totalCount] = await Promise.all([
@@ -336,7 +316,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       await ctx.reply(`Item #${id} tidak ditemukan.`);
       return;
     }
-    await deleteStorageFiles([deleted.source_image_path, deleted.banner_image_path]);
+    await deleteStorageFiles([
+      deleted.source_image_path,
+      deleted.banner_image_path,
+      ...(deleted.extra_image_paths ?? []),
+    ]);
     await ctx.reply(`🗑 Item <b>#${id}</b> (${escapeHtml(deleted.product_name)}) berhasil dihapus.`, {
       parse_mode: 'HTML',
     });
@@ -536,9 +520,6 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await updateSettings({ default_use_topic_tag: v === 'on' || v === 'true' });
           break;
         }
-        case 'watermark':
-          await updateSettings({ watermark_text: value });
-          break;
         case 'accent_color':
           await updateSettings({ accent_color: value.toUpperCase() });
           break;
@@ -599,7 +580,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     }
   });
 
-  // Photo & Album (Media Group) handler
+  // Original product photo & album (carousel 2-10 photos) handler
   bot.on('message:photo', async (ctx) => {
     const photos = ctx.message.photo;
     const largest = photos[photos.length - 1];
@@ -607,26 +588,26 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const mediaGroupId = ctx.message.media_group_id;
     const chatId = ctx.chat.id;
     const userId = ctx.from.id;
+    const messageId = ctx.message.message_id;
 
     if (mediaGroupId) {
       const existing = mediaGroups.get(mediaGroupId);
       if (existing) {
         clearTimeout(existing.timer);
-        existing.photos.push({
-          fileId: largest.file_id,
-          width: largest.width,
-          height: largest.height,
-        });
+        existing.photos.push({ messageId, fileId: largest.file_id });
         if (caption && !existing.caption) {
           existing.caption = caption;
         }
         existing.timer = setTimeout(() => {
           mediaGroups.delete(mediaGroupId);
+          const orderedIds = [...existing.photos]
+            .sort((a, b) => a.messageId - b.messageId)
+            .map((p) => p.fileId);
           void processProductSubmission(
             bot,
             existing.chatId,
             existing.userId,
-            existing.photos,
+            orderedIds,
             existing.caption,
           );
         }, 1200);
@@ -636,53 +617,58 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       const buffer: MediaGroupBuffer = {
         chatId,
         userId,
-        photos: [
-          {
-            fileId: largest.file_id,
-            width: largest.width,
-            height: largest.height,
-          },
-        ],
+        photos: [{ messageId, fileId: largest.file_id }],
         caption,
         timer: setTimeout(() => {
           mediaGroups.delete(mediaGroupId);
-          void processProductSubmission(bot, chatId, userId, buffer.photos, buffer.caption);
+          const orderedIds = [...buffer.photos]
+            .sort((a, b) => a.messageId - b.messageId)
+            .map((p) => p.fileId);
+          void processProductSubmission(bot, chatId, userId, orderedIds, buffer.caption);
         }, 1200),
       };
       mediaGroups.set(mediaGroupId, buffer);
       return;
     }
 
-    await processProductSubmission(
-      bot,
-      chatId,
-      userId,
-      [{ fileId: largest.file_id, width: largest.width, height: largest.height }],
-      caption,
-    );
+    await processProductSubmission(bot, chatId, userId, [largest.file_id], caption);
   });
 
-  // Text handler: user sends Shopee link first, then sends photo next
+  // Text handler: user sends formatted product details first, then sends original photo next
   bot.on('message:text', async (ctx) => {
     const text = ctx.message.text.trim();
     if (text.startsWith('/')) return;
 
-    const parsed = parseManualInput(text);
-    if (!parsed.shopeeUrl) {
+    const parsed = parseProductSubmissionText(text);
+    if (!parsed.shopeeUrl || !parsed.productName) {
       await ctx.reply(
-        'Kirim foto/screenshot produk beserta link Shopee, atau ketik /help untuk melihat panduan.',
+        `⚠️ Format teks belum lengkap (pastikan ada <b>Nama</b> dan <b>Link</b> Shopee).\n\n${formatTemplateMessage()}`,
+        { parse_mode: 'HTML' },
       );
       return;
     }
 
-    pendingLinks.set(ctx.from.id, {
-      shopeeUrl: parsed.shopeeUrl,
+    pendingSubmissions.set(ctx.from.id, {
+      parsed,
       rawText: text,
       expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
     });
 
+    const priceSummary =
+      parsed.promoPrice && parsed.originalPrice
+        ? `<s>${formatRupiah(parsed.originalPrice)}</s> → <b>${formatRupiah(parsed.promoPrice)}</b> (-${parsed.discountPercent ?? 0}%)`
+        : parsed.promoPrice
+          ? `<b>${formatRupiah(parsed.promoPrice)}</b>`
+          : '<i>Tanpa harga</i>';
+
     await ctx.reply(
-      '🔗 Link Shopee diterima! Sekarang kirim <b>foto produk</b> atau <b>screenshot halaman Shopee</b>-nya (berlaku 10 menit).',
+      [
+        '✅ <b>Data produk diterima!</b>',
+        `📦 ${escapeHtml(parsed.productName)}`,
+        `💰 ${priceSummary}`,
+        '',
+        'Sekarang kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto</b> untuk Carousel (berlaku 10 menit).',
+      ].join('\n'),
       { parse_mode: 'HTML' },
     );
   });
@@ -728,9 +714,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await ctx.answerCallbackQuery({ text: `Draft #${id} sudah diproses sebelumnya.` });
           return;
         }
+        const slideCount = 1 + (updated.extra_image_public_urls?.length ?? 0);
+        const mediaNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
         await ctx.answerCallbackQuery({ text: `✅ #${id} masuk antrean!` });
         await ctx.editMessageCaption({
-          caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} | 🔗 Link: ${updated.link_mode} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}`,
+          caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} | 🔗 Link: ${updated.link_mode} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}${mediaNote}`,
           parse_mode: 'HTML',
         });
         return;
@@ -753,7 +741,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
       if (action === 'cancel') {
         await deleteQueueItem(id);
-        await deleteStorageFiles([item.source_image_path, item.banner_image_path]);
+        await deleteStorageFiles([
+          item.source_image_path,
+          item.banner_image_path,
+          ...(item.extra_image_paths ?? []),
+        ]);
         await ctx.answerCallbackQuery({ text: `❌ Draft #${id} dibatalkan.` });
         await ctx.editMessageCaption({
           caption: `❌ <i>Draft #${id} dibatalkan & dihapus.</i>`,
@@ -774,7 +766,6 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           promoPrice: item.promo_price,
           discountPercent: item.discount_percent,
           style: nextStyle,
-          linkMode: item.link_mode,
           settings,
         });
 
@@ -793,11 +784,41 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
-      if (action === 'regen' || action === 'linkmode' || action === 'capstyle') {
+      if (action === 'linkmode') {
+        const nextLinkMode: LinkMode = item.link_mode === 'reply' ? 'caption' : 'reply';
+        await ctx.answerCallbackQuery({
+          text:
+            nextLinkMode === 'caption'
+              ? '🔗 Pindah link ke caption (isi caption tetap)…'
+              : '🔗 Pindah link ke reply (isi caption tetap)…',
+        });
+
+        const nextThreadsCaption = adaptCaptionForLinkMode(
+          item.caption_threads,
+          item.shopee_url,
+          nextLinkMode,
+          495,
+        );
+        const nextXCaption = adaptCaptionForLinkMode(
+          item.caption_x,
+          item.shopee_url,
+          nextLinkMode,
+          275,
+        );
+
+        const updated = await updateQueueItem(id, {
+          link_mode: nextLinkMode,
+          caption_threads: nextThreadsCaption,
+          caption_x: nextXCaption,
+        });
+
+        await refreshPreviewMessage(ctx, updated);
+        return;
+      }
+
+      if (action === 'regen' || action === 'capstyle') {
         await ctx.answerCallbackQuery({ text: '🔄 Memperbarui caption via 9Router…' });
         const settings = await getSettings();
-        const nextLinkMode: LinkMode =
-          action === 'linkmode' ? (item.link_mode === 'reply' ? 'caption' : 'reply') : item.link_mode;
         const nextCapStyle: CaptionStyle =
           action === 'capstyle' ? nextCaptionStyle(item.caption_style) : item.caption_style;
 
@@ -809,50 +830,18 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           category: item.category,
           shopeeUrl: item.shopee_url,
           captionStyle: nextCapStyle,
-          linkMode: nextLinkMode,
+          linkMode: item.link_mode,
           useTopicTag: item.use_topic_tag,
           settings,
         });
 
-        // If Style A is active and link_mode changed, re-render banner so CTA text stays accurate
-        let newBannerBuffer: Buffer | undefined;
-        let bannerPatch: { banner_image_path?: string; banner_public_url?: string } = {};
-        let oldBannerPath: string | null = null;
-
-        if (action === 'linkmode' && item.banner_style === 'A') {
-          const srcBuffer = await downloadImageFromStorage(item.source_image_path);
-          newBannerBuffer = await renderBannerPng({
-            productImageBuffer: srcBuffer,
-            productName: item.product_name,
-            originalPrice: item.original_price,
-            promoPrice: item.promo_price,
-            discountPercent: item.discount_percent,
-            style: 'A',
-            linkMode: nextLinkMode,
-            settings,
-          });
-          const newPath = `rendered/${Date.now()}-${item.id}-A.png`;
-          const uploaded = await uploadImageToStorage(newPath, newBannerBuffer, 'image/png');
-          oldBannerPath = item.banner_image_path;
-          bannerPatch = {
-            banner_image_path: uploaded.path,
-            banner_public_url: uploaded.publicUrl,
-          };
-        }
-
         const updated = await updateQueueItem(id, {
-          link_mode: nextLinkMode,
           caption_style: nextCapStyle,
           caption_threads: captions.threads,
           caption_x: captions.x,
           topic_tag: captions.topicTag ?? item.topic_tag,
-          ...bannerPatch,
         });
-
-        if (oldBannerPath) {
-          await deleteStorageFiles([oldBannerPath]);
-        }
-        await refreshPreviewMessage(ctx, updated, newBannerBuffer);
+        await refreshPreviewMessage(ctx, updated);
         return;
       }
 
