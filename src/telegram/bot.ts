@@ -22,6 +22,7 @@ import {
   adaptCaptionForLinkMode,
   generateAffiliateCaptions,
   generateDiscussionPost,
+  generateReplySuggestions,
   generateSoftSellReply,
 } from '../services/ai.service.js';
 import { prepareProductImage } from '../services/image.service.js';
@@ -58,10 +59,12 @@ import {
   buildDraftKeyboard,
   buildDraftPreviewCaption,
   buildQueueKeyboard,
+  buildReplyAssistKeyboard,
   discussionModeToCaptionStyle,
   escapeHtml,
   formatHelpMessage,
   formatQueueListMessage,
+  formatReplyAssistHtml,
   formatTemplateMessage,
   getDiscussionModeFromItem,
   nextDiscussionMode,
@@ -110,7 +113,21 @@ type PendingInputState =
       previewMessageId: number;
       promptMessageId: number;
       expiresAt: number;
+    }
+  | {
+      kind: 'reply_assist';
+      promptMessageId: number;
+      expiresAt: number;
     };
+
+interface ReplyAssistSession {
+  postText?: string;
+  screenshotBuffer?: Buffer;
+  extraHint?: string;
+  shopeeUrl?: string | null;
+  seenOptions: string[];
+  expiresAt: number;
+}
 
 interface MediaGroupBuffer {
   chatId: number;
@@ -126,6 +143,76 @@ const mediaGroups = new Map<string, MediaGroupBuffer>();
 // Tracks rotating trending-product cursor per (chatId:niche) and previously shown ideas per draftId
 const discussionTrendCursors = new Map<string, number>();
 const draftSeenIdeas = new Map<number, string[]>();
+const replyAssistSessions = new Map<string, ReplyAssistSession>();
+
+function pruneReplyAssistSessions(): void {
+  const now = Date.now();
+  for (const [key, sess] of replyAssistSessions.entries()) {
+    if (sess.expiresAt <= now) {
+      replyAssistSessions.delete(key);
+    }
+  }
+  while (replyAssistSessions.size > 15) {
+    const oldestKey = replyAssistSessions.keys().next().value;
+    if (!oldestKey) break;
+    replyAssistSessions.delete(oldestKey);
+  }
+}
+
+async function runReplyAssist(
+  bot: Bot,
+  chatId: number,
+  params: { rawText?: string; screenshotBuffer?: Buffer },
+): Promise<void> {
+  const raw = params.rawText?.trim() ?? '';
+  const shopeeUrl = raw ? extractShopeeUrl(raw) : null;
+  const cleanedText = shopeeUrl ? raw.replaceAll(shopeeUrl, '').trim() : raw;
+  const isImage = Boolean(params.screenshotBuffer);
+
+  const wait = await bot.api.sendMessage(
+    chatId,
+    isImage
+      ? '👁️ Sedang membaca screenshot post Threads &amp; merangkai 3 opsi balasan…'
+      : '💬 Sedang merangkai 3 opsi balasan natural via 9Router…',
+    { parse_mode: 'HTML' },
+  );
+
+  try {
+    const result = await generateReplySuggestions({
+      postText: isImage ? undefined : cleanedText,
+      screenshotBuffer: params.screenshotBuffer,
+      extraHint: isImage && cleanedText ? cleanedText : undefined,
+      shopeeUrl,
+    });
+
+    pruneReplyAssistSessions();
+    const sessionKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    replyAssistSessions.set(sessionKey, {
+      postText: isImage ? undefined : cleanedText,
+      screenshotBuffer: params.screenshotBuffer,
+      extraHint: isImage && cleanedText ? cleanedText : undefined,
+      shopeeUrl,
+      seenOptions: result.options.map((o) => o.text),
+      expiresAt: Date.now() + 30 * 60 * 1000,
+    });
+
+    await bot.api.editMessageText(chatId, wait.message_id, formatReplyAssistHtml(result), {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: buildReplyAssistKeyboard(sessionKey),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await bot.api
+      .editMessageText(
+        chatId,
+        wait.message_id,
+        `❌ Gagal membuat opsi balasan:\n<code>${escapeHtml(msg)}</code>`,
+        { parse_mode: 'HTML' },
+      )
+      .catch(() => {});
+  }
+}
 
 function nextDiscussionCursor(chatId: number, nicheTopic: string): number {
   const key = `${chatId}:${nicheTopic.trim().toLowerCase() || 'umum'}`;
@@ -655,6 +742,44 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await runBatchStockGeneration(bot, ctx.chat.id, ctx.from!.id, parsed.count, parsed.topic);
   });
 
+  // /balas [teks post orang] — fast AI reply assistant (supports text, screenshot, or interactive prompt)
+  bot.command('balas', async (ctx) => {
+    const rawText = ctx.match.trim();
+    if (rawText) {
+      await runReplyAssist(bot, ctx.chat.id, { rawText });
+      return;
+    }
+
+    const userId = ctx.from!.id;
+    const prev = pendingInputs.get(userId);
+    if (prev) {
+      await ctx.api.deleteMessage(ctx.chat.id, prev.promptMessageId).catch(() => {});
+    }
+
+    const sent = await ctx.reply(
+      [
+        '💬 <b>Asisten Balas Cepat Threads</b>',
+        '',
+        'Kirim <b>teks postingan orang</b> atau <b>screenshot post Threads</b> yang ingin dibalas di pesan berikutnya (berlaku 10 menit).',
+        '',
+        '<i>Tips:</i>',
+        '• Bisa juga kirim langsung: <code>/balas teks post orang</code>',
+        '• Atau kirim screenshot dengan caption <code>/balas</code>',
+        '• Jika orangnya memang minta rekomendasi, kamu boleh ikut tempel link Shopee di baris bawah agar disisipkan halus di opsi ke-3.',
+      ].join('\n'),
+      {
+        parse_mode: 'HTML',
+        reply_markup: buildCancelInputKeyboard(),
+      },
+    );
+
+    pendingInputs.set(userId, {
+      kind: 'reply_assist',
+      promptMessageId: sent.message_id,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+  });
+
   // /batal — cancel any active conversational input
   bot.command('batal', async (ctx) => {
     const active = pendingInputs.get(ctx.from!.id);
@@ -988,6 +1113,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
   });
 
   // Original product photo & album (carousel 2-10 photos) handler
+  // Also intercepts single screenshot sent for /balas (either via /balas caption or active /balas prompt)
   bot.on('message:photo', async (ctx) => {
     const photos = ctx.message.photo;
     const largest = photos[photos.length - 1];
@@ -996,6 +1122,38 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const chatId = ctx.chat.id;
     const userId = ctx.from.id;
     const messageId = ctx.message.message_id;
+
+    if (!mediaGroupId) {
+      const trimmedCap = caption.trim();
+      const isBalasCaption = /^\/balas(?:@\w+)?(?:\s|$)/i.test(trimmedCap);
+      const activeInput = pendingInputs.get(userId);
+      const isBalasSession = Boolean(
+        activeInput && activeInput.kind === 'reply_assist' && activeInput.expiresAt > Date.now(),
+      );
+
+      if (isBalasCaption || isBalasSession) {
+        if (isBalasSession && activeInput) {
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(chatId, activeInput.promptMessageId).catch(() => {});
+        }
+        const extraCaption = isBalasCaption
+          ? trimmedCap.replace(/^\/balas(?:@\w+)?\s*/i, '').trim()
+          : trimmedCap;
+        try {
+          const screenshotBuffer = await downloadTelegramFile(bot, largest.file_id);
+          await runReplyAssist(bot, chatId, {
+            screenshotBuffer,
+            rawText: extraCaption || undefined,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(`❌ Gagal memproses screenshot /balas:\n<code>${escapeHtml(msg)}</code>`, {
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+    }
 
     if (mediaGroupId) {
       const existing = mediaGroups.get(mediaGroupId);
@@ -1052,6 +1210,13 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const activeInput = pendingInputs.get(userId);
 
     if (activeInput && activeInput.expiresAt > Date.now()) {
+      if (activeInput.kind === 'reply_assist') {
+        pendingInputs.delete(userId);
+        await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+        await runReplyAssist(bot, ctx.chat.id, { rawText: text });
+        return;
+      }
+
       if (activeInput.kind === 'setting') {
         try {
           const settings = await getSettings();
@@ -1468,6 +1633,38 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         pendingInputs.delete(userId);
         await ctx.answerCallbackQuery({ text: 'Input dibatalkan.' });
         await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      // 1a. Reply Assistant regenerate button (rassist:regen:<sessionKey>)
+      if (data.startsWith('rassist:regen:')) {
+        const sessionKey = data.slice('rassist:regen:'.length);
+        const session = replyAssistSessions.get(sessionKey);
+        if (!session || session.expiresAt <= Date.now()) {
+          replyAssistSessions.delete(sessionKey);
+          await ctx.answerCallbackQuery({
+            text: 'Sesi /balas sudah kedaluwarsa. Kirim ulang /balas ya.',
+            show_alert: true,
+          });
+          return;
+        }
+
+        await ctx.answerCallbackQuery({ text: '🔄 Merangkai 3 opsi balasan baru…' });
+        const result = await generateReplySuggestions({
+          postText: session.postText,
+          screenshotBuffer: session.screenshotBuffer,
+          extraHint: session.extraHint,
+          shopeeUrl: session.shopeeUrl,
+          avoidPrevious: session.seenOptions,
+        });
+        session.seenOptions = [...session.seenOptions, ...result.options.map((o) => o.text)].slice(-9);
+        session.expiresAt = Date.now() + 30 * 60 * 1000;
+
+        await ctx.editMessageText(formatReplyAssistHtml(result), {
+          parse_mode: 'HTML',
+          link_preview_options: { is_disabled: true },
+          reply_markup: buildReplyAssistKeyboard(sessionKey),
+        });
         return;
       }
 

@@ -7,7 +7,9 @@ import {
   buildDiscussionPreviewHtml,
   buildDraftPreviewCaption,
   buildQueueKeyboard,
+  buildReplyAssistKeyboard,
   formatQueueListMessage,
+  formatReplyAssistHtml,
   nextDiscussionMode,
 } from './formatters.js';
 import { nextBannerStyle, renderSettingsMenu, type SettingsView } from './settings.menu.js';
@@ -226,5 +228,20 @@ describe('formatters & sanitization', () => {
     expect(queueFullKb).not.toContain('q:up:10');
     expect(queueFullKb).toContain('q:up:11');
     expect(queueFullKb).toContain('q:retry:12');
+
+    // Verify /balas reply assistant HTML & keyboard
+    const replyHtml = formatReplyAssistHtml({
+      detectedContext: 'Tanya rekomendasi kipas mini <50rb',
+      options: [
+        { style: 'santai', text: 'Sama banget, kemarin juga nyari yang baterainya awet.' },
+        { style: 'lucu', text: 'Cuaca sekarang emang bikin kipas mini jadi kebutuhan primer 😅' },
+        { style: 'membantu', text: 'Cari yang port Type-C & minimal 2000mAh biar gak cepet habis.' },
+      ],
+    });
+    expect(replyHtml).toContain('Asisten Balas Cepat Threads');
+    expect(replyHtml).toContain('&lt;50rb');
+    expect(replyHtml).toContain('<pre>Sama banget');
+    const replyKb = JSON.stringify(buildReplyAssistKeyboard('abc123').inline_keyboard);
+    expect(replyKb).toContain('rassist:regen:abc123');
   });
 });

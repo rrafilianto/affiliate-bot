@@ -1,6 +1,7 @@
 import { InlineKeyboard } from 'grammy';
 import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
+import type { ReplyAssistResult } from '../services/ai.service.js';
 import { formatRupiah } from './parsers.js';
 
 export function discussionModeToCaptionStyle(mode: DiscussionMode): CaptionStyle {
@@ -262,6 +263,35 @@ export function buildBatchStockSummaryKeyboard(draftIds: number[]): InlineKeyboa
   return kb;
 }
 
+export function formatReplyAssistHtml(result: ReplyAssistResult): string {
+  const styleMeta: Record<'santai' | 'lucu' | 'membantu', string> = {
+    santai: '1️⃣ 😊 <b>Santai / Relatable</b>',
+    lucu: '2️⃣ 😄 <b>Lucu / Witty</b>',
+    membantu: '3️⃣ 🤝 <b>Membantu / Solusi</b>',
+  };
+
+  const lines = [
+    '💬 <b>Asisten Balas Cepat Threads (Tap untuk Copy)</b>',
+    `📌 Konteks: <i>${escapeHtml(result.detectedContext)}</i>`,
+    '',
+  ];
+
+  for (const opt of result.options) {
+    lines.push(styleMeta[opt.style]);
+    lines.push(`<pre>${escapeHtml(opt.text)}</pre>`);
+    lines.push('');
+  }
+
+  lines.push('<i>Tap salah satu kotak di atas untuk copy, lalu paste langsung di kolom reply Threads.</i>');
+  return lines.join('\n');
+}
+
+export function buildReplyAssistKeyboard(sessionKey: string): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('🔄 Buat 3 Opsi Lain', `rassist:regen:${sessionKey}`)
+    .text('❌ Tutup', 'ui:close');
+}
+
 export function formatTemplateMessage(): string {
   return [
     '📋 <b>Format Pengiriman Produk (Tap untuk Copy)</b>',
@@ -295,6 +325,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /trending — Riset produk viral 7 hari terakhir via YouTube ID & Google Trends (bisa <code>/trending niche</code>)',
     '• /diskusi — Generate post organik sesuai tren (bisa <code>/diskusi topik</code>, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> untuk utas bersambung)',
     '• /stok — Generate 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 skincare</code>)',
+    '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau kirim screenshot + caption <code>/balas</code>)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',

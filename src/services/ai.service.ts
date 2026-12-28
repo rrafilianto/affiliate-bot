@@ -586,6 +586,158 @@ export async function generateSoftSellReply(
   }
 }
 
+export interface ReplyAssistOption {
+  style: 'santai' | 'lucu' | 'membantu';
+  text: string;
+}
+
+export interface ReplyAssistResult {
+  detectedContext: string;
+  options: ReplyAssistOption[];
+}
+
+export interface GenerateReplyAssistInput {
+  postText?: string;
+  screenshotBuffer?: Buffer;
+  extraHint?: string;
+  shopeeUrl?: string | null;
+  avoidPrevious?: string[];
+}
+
+/**
+ * Generates 3 natural Indonesian reply options (Santai, Lucu/Witty, Membantu/Solusi)
+ * for replying manually to someone else's viral/trending Threads post via text or screenshot.
+ */
+export async function generateReplySuggestions(
+  input: GenerateReplyAssistInput,
+): Promise<ReplyAssistResult> {
+  const env = getEnv();
+  const client = getAIClient();
+
+  const hasImage = Boolean(input.screenshotBuffer && input.screenshotBuffer.length > 0);
+  const postText = input.postText?.trim() ?? '';
+  const extraHint = input.extraHint?.trim() ?? '';
+  const shopeeUrl = input.shopeeUrl?.trim() || null;
+  const avoidList = (input.avoidPrevious ?? [])
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length > 0)
+    .slice(-6);
+
+  if (!hasImage && !postText) {
+    throw new Error('Kirim teks postingan atau screenshot post Threads yang ingin dibalas.');
+  }
+
+  const systemPrompt = [
+    'Kamu adalah asisten copywriter pribadi untuk membalas postingan orang lain di Threads Indonesia secara natural, ramah, dan tidak terkesan bot/spam.',
+    'Tugasmu: pahami isi & nada postingan target (dari teks atau screenshot yang diberikan), lalu buat TEPAT 3 pilihan balasan singkat yang sangat manusiawi:',
+    '1. "santai": ikut nimbrung akrab & relatable seperti teman biasa (0% jualan, 0% link).',
+    '2. "lucu": balasan ringan, hangat, sedikit jenaka/witty yang bikin orang tersenyum atau tertarik klik profil (tetap sopan, 0% jualan, 0% link).',
+    shopeeUrl
+      ? '3. "membantu": jawaban membantu/rekomendasi super halus dan jujur yang cocok disambung dengan link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "aku pakai yang ini lumayan awet 👇").'
+      : '3. "membantu": jawaban paling berguna, informatif, atau kasih tips/solusi praktis terkait isi postingan (0% jualan, 0% link).',
+    '',
+    'Aturan wajib:',
+    '- Setiap balasan 1-2 kalimat pendek, maksimal 210 karakter, enak dibaca di HP.',
+    '- Bahasa Indonesia kasual khas Threads (boleh pakai "aku/gue/kak" menyesuaikan nada post target), maksimal 1 emoji natural, 0% hashtag (#), jangan pakai sapaan kaku seperti "Halo kak!".',
+    '- detected_context: ringkasan sangat singkat (maks 80 karakter) tentang apa yang dibahas di postingan target.',
+    '- Kembalikan HANYA JSON valid dengan format:',
+    '{ "detected_context": "...", "santai": "...", "lucu": "...", "membantu": "..." }',
+  ].join('\n');
+
+  const userLines: string[] = [];
+  if (hasImage) {
+    userLines.push(
+      'Baca teks postingan Threads utama pada screenshot ini, lalu buatkan 3 pilihan balasan yang nyambung dengan konteksnya.',
+    );
+  }
+  if (postText) {
+    userLines.push(`Isi postingan target:\n"""\n${postText.slice(0, 1200)}\n"""`);
+  }
+  if (extraHint) {
+    userLines.push(`Catatan tambahan dari pengguna: ${extraHint}`);
+  }
+  if (avoidList.length > 0) {
+    userLines.push(
+      '',
+      '=== Jangan ulangi kalimat/sudut pandang dari opsi sebelumnya ini ===',
+      ...avoidList.map((a, i) => `${i + 1}. "${a.slice(0, 140)}"`),
+    );
+  }
+
+  let content = '';
+  if (hasImage && input.screenshotBuffer) {
+    const jpegBuf = await sharp(input.screenshotBuffer)
+      .rotate()
+      .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+
+    const response = await client.chat.completions.create({
+      model: env.NINEROUTER_VISION_MODEL,
+      temperature: 0.9,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userLines.join('\n') },
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${jpegBuf.toString('base64')}` },
+            },
+          ],
+        },
+      ],
+    });
+    content = response.choices[0]?.message?.content ?? '';
+  } else {
+    const response = await client.chat.completions.create({
+      model: env.NINEROUTER_CAPTION_MODEL,
+      temperature: 0.9,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userLines.join('\n') },
+      ],
+    });
+    content = response.choices[0]?.message?.content ?? '';
+  }
+
+  const parsed = parseJsonFromModel<{
+    detected_context?: string;
+    santai?: string;
+    lucu?: string;
+    membantu?: string;
+  }>(content);
+
+  const santaiText = (parsed.santai ?? '').trim().slice(0, 320);
+  const lucuText = (parsed.lucu ?? '').trim().slice(0, 320);
+  let membantuText = (parsed.membantu ?? '').trim().slice(0, 320);
+
+  if (shopeeUrl && membantuText) {
+    membantuText = fitCaptionWithUrl(membantuText.replaceAll(shopeeUrl, '').trim(), shopeeUrl, 450);
+  }
+
+  const options: ReplyAssistOption[] = [
+    ...(santaiText ? [{ style: 'santai' as const, text: santaiText }] : []),
+    ...(lucuText ? [{ style: 'lucu' as const, text: lucuText }] : []),
+    ...(membantuText ? [{ style: 'membantu' as const, text: membantuText }] : []),
+  ];
+
+  if (options.length === 0) {
+    throw new Error('AI tidak mengembalikan opsi balasan. Coba ulangi.');
+  }
+
+  const detectedContext = (parsed.detected_context ?? postText.slice(0, 80) ?? 'Postingan Threads')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+
+  return {
+    detectedContext: detectedContext || 'Postingan Threads',
+    options,
+  };
+}
+
 export interface ModelCheckResult {
   ok: boolean;
   model: string;
