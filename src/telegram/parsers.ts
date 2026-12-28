@@ -1,3 +1,35 @@
+export interface ParsedStockArgs {
+  count: number;
+  topic: string;
+  clamped: boolean;
+}
+
+/**
+ * Parses `/stok [count] [topic]` arguments cleanly.
+ * Examples: "" -> 3/'', "5" -> 5/'', "4 skincare" -> 4/'skincare', "gadget" -> 3/'gadget'.
+ */
+export function parseStockCommandArgs(raw: string): ParsedStockArgs {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { count: 3, topic: '', clamped: false };
+  }
+
+  const match = trimmed.match(/^(-?\d+)(?:\s+(.*))?$/);
+  if (match) {
+    const parsed = Number(match[1]);
+    const topic = (match[2] ?? '').trim();
+    if (parsed < 1) {
+      return { count: 1, topic, clamped: true };
+    }
+    if (parsed > 6) {
+      return { count: 6, topic, clamped: true };
+    }
+    return { count: parsed, topic, clamped: false };
+  }
+
+  return { count: 3, topic: trimmed, clamped: false };
+}
+
 export interface ParsedProductInput {
   productName: string | null;
   originalPrice: number | null;

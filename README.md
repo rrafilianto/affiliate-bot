@@ -14,8 +14,9 @@ Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS meng
     ```
   - Pada mode **Carousel**, Slide 1 otomatis dirender sebagai banner (harga/diskon) dan Slide 2 dst. tampil sebagai foto produk asli bersih.
   - Mendukung produk **diskon maupun non-diskon** (untuk non-diskon cukup hapus baris `Harga Promo:`), serta pengiriman teks format dulu baru kirim foto/albumnya.
-- **Riset Produk Viral Gratis (`/trending [niche]`):**
+- **Riset Produk Viral Gratis (`/trending [niche]`) & Stok Konten (`/stok`):**
   - Menggunakan **YouTube Data API v3** (gratis) + **Google Trends Indonesia RSS** (gratis tanpa API key) lalu dirangkum oleh AI 9Router menjadi daftar produk yang lagi ramai dibahas 7 hari terakhir lengkap dengan tombol shortcut niche & cache 15 menit.
+  - Perintah `/stok [1-6] [topik]` langsung membuat beberapa draft organik sekaligus (rotasi Obrolan, Spill, & Utas Cerita dari produk berbeda) lengkap dengan tombol **`✅ Masuk Antrean Semua`**, dan tiap draft `/diskusi` mendukung tombol **`🔄 Ganti Produk/Ide`** serta **`🎯 Ganti Topik`** manual.
 - **Auto Caption & Auto Banner:**
   - Caption Threads & X dibuat otomatis oleh **9Router** (`OpenAI-compatible`) menggunakan prompt dinamis di Supabase.
   - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`) dengan 3 pilihan gaya:

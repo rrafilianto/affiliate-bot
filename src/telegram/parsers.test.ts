@@ -6,6 +6,7 @@ import {
   parsePriceInputLine,
   parsePriceToken,
   parseProductSubmissionText,
+  parseStockCommandArgs,
 } from './parsers.js';
 
 describe('parsers', () => {
@@ -103,5 +104,26 @@ describe('parsers', () => {
       discountPercent: null,
     });
     expect(parsePriceInputLine('abc').ok).toBe(false);
+  });
+
+  it('parses /stok [count] [topic] arguments and clamps count between 1 and 6', () => {
+    expect(parseStockCommandArgs('')).toEqual({ count: 3, topic: '', clamped: false });
+    expect(parseStockCommandArgs('4')).toEqual({ count: 4, topic: '', clamped: false });
+    expect(parseStockCommandArgs('4 skincare lokal')).toEqual({
+      count: 4,
+      topic: 'skincare lokal',
+      clamped: false,
+    });
+    expect(parseStockCommandArgs('skincare')).toEqual({
+      count: 3,
+      topic: 'skincare',
+      clamped: false,
+    });
+    expect(parseStockCommandArgs('10 gadget')).toEqual({
+      count: 6,
+      topic: 'gadget',
+      clamped: true,
+    });
+    expect(parseStockCommandArgs('0')).toEqual({ count: 1, topic: '', clamped: true });
   });
 });

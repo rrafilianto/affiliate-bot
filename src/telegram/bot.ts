@@ -50,6 +50,8 @@ import type {
   QueueItem,
 } from '../types/index.js';
 import {
+  buildBatchStockSummaryHtml,
+  buildBatchStockSummaryKeyboard,
   buildDiscussionKeyboard,
   buildDiscussionPreviewHtml,
   buildDraftEditKeyboard,
@@ -78,6 +80,7 @@ import {
   formatRupiah,
   parsePriceInputLine,
   parseProductSubmissionText,
+  parseStockCommandArgs,
   type ParsedProductInput,
 } from './parsers.js';
 
@@ -87,7 +90,7 @@ interface PendingSubmissionSession {
   expiresAt: number;
 }
 
-type DraftEditField = 'name' | 'price' | 'caption' | 'softsell';
+type DraftEditField = 'name' | 'price' | 'caption' | 'softsell' | 'topic';
 
 type PendingInputState =
   | {
@@ -149,6 +152,125 @@ function formatDiscussionDraftTitle(
   const prefix = mode === 'cerita' ? 'Cerita' : mode === 'spill' ? 'Spill' : 'Diskusi';
   const subject = focusName?.trim() || topic.trim() || topicTag?.trim() || 'Belanja Hemat';
   return `${prefix}: ${subject.slice(0, 60)}`;
+}
+
+async function runBatchStockGeneration(
+  bot: Bot,
+  chatId: number,
+  userId: number,
+  count: number,
+  topic: string,
+): Promise<void> {
+  const modeCycle: DiscussionMode[] = ['obrolan', 'spill', 'cerita'];
+  const statusMsg = await bot.api.sendMessage(
+    chatId,
+    topic
+      ? `📦 Sedang menyiapkan <b>${count} draft</b> konten organik topik <b>${escapeHtml(topic)}</b> (Obrolan / Spill / Cerita)…`
+      : `📦 Sedang mengambil tren &amp; menyiapkan <b>${count} draft</b> konten organik dari produk berbeda…`,
+    { parse_mode: 'HTML' },
+  );
+
+  const settings = await getSettings();
+  let trendReport = null;
+  try {
+    trendReport = await fetchTrendingReport(topic);
+  } catch (err) {
+    console.warn('[stok] Gagal ambil tren, lanjut tanpa konteks tren:', err);
+  }
+
+  const createdDrafts: QueueItem[] = [];
+  const batchSeen: string[] = [];
+  let failedCount = 0;
+
+  for (let i = 0; i < count; i++) {
+    const mode = modeCycle[i % modeCycle.length];
+    try {
+      let focusProductLine: string | undefined;
+      let focusProductName: string | undefined;
+      let trendingContext: string | undefined;
+
+      if (trendReport) {
+        const cursor = nextDiscussionCursor(chatId, topic);
+        const focus = pickTrendingFocus(trendReport, cursor, {
+          allowFallbackCategories: !topic,
+        });
+        if (focus) {
+          focusProductLine = focus.promptLine;
+          focusProductName = focus.name;
+        } else {
+          const snippet = buildTrendingContextSnippet(trendReport);
+          if (snippet) trendingContext = snippet;
+        }
+      }
+
+      const generated = await generateDiscussionPost({
+        topic: topic || undefined,
+        mode,
+        trendingContext,
+        focusProduct: focusProductLine,
+        avoidPrevious: batchSeen.length > 0 ? batchSeen : undefined,
+        settings,
+      });
+
+      const title = formatDiscussionDraftTitle(mode, topic, focusProductName, generated.topicTag);
+      const draft = await createQueueDraft({
+        telegram_user_id: userId,
+        telegram_chat_id: chatId,
+        post_type: 'discussion',
+        shopee_url: '',
+        product_name: title,
+        original_price: null,
+        promo_price: null,
+        discount_percent: null,
+        category: topic || null,
+        topic_tag: generated.topicTag,
+        source_image_path: '',
+        banner_image_path: '',
+        banner_public_url: '',
+        extra_image_paths: [],
+        extra_image_public_urls: [],
+        caption_threads: generated.threads,
+        caption_x: generated.x,
+        thread_replies: generated.replies ?? [],
+        banner_style: 'P',
+        link_mode: 'caption',
+        caption_style: discussionModeToCaptionStyle(mode),
+        use_topic_tag: settings.default_use_topic_tag,
+      });
+
+      const seenLine = `${focusProductName ?? title} — ${draft.caption_threads}`;
+      batchSeen.push(seenLine);
+      recordDraftSeenIdea(draft.id, seenLine);
+      createdDrafts.push(draft);
+
+      await bot.api.sendMessage(chatId, buildDiscussionPreviewHtml(draft), {
+        parse_mode: 'HTML',
+        reply_markup: buildDiscussionKeyboard(draft),
+      });
+    } catch (err) {
+      failedCount += 1;
+      console.error(`[stok] Gagal generate draft #${i + 1}:`, err);
+    }
+  }
+
+  await bot.api.deleteMessage(chatId, statusMsg.message_id).catch(() => {});
+
+  if (createdDrafts.length === 0) {
+    await bot.api.sendMessage(
+      chatId,
+      '❌ Gagal membuat batch stok konten. Cek koneksi AI 9Router dengan /test ai.',
+    );
+    return;
+  }
+
+  await bot.api.sendMessage(
+    chatId,
+    buildBatchStockSummaryHtml(createdDrafts, failedCount, topic),
+    {
+      parse_mode: 'HTML',
+      reply_markup: buildBatchStockSummaryKeyboard(createdDrafts.map((d) => d.id)),
+    },
+  );
 }
 
 async function downloadTelegramFile(bot: Bot, fileId: string): Promise<Buffer> {
@@ -520,6 +642,17 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         { parse_mode: 'HTML' },
       );
     }
+  });
+
+  // /stok [1-6] [topik opsional] — batch-generate multiple organic drafts across different trending products
+  bot.command('stok', async (ctx) => {
+    const parsed = parseStockCommandArgs(ctx.match);
+    if (parsed.clamped) {
+      await ctx.reply(`ℹ️ Jumlah batch disesuaikan menjadi <b>${parsed.count} draft</b> (maksimal 6 per perintah).`, {
+        parse_mode: 'HTML',
+      });
+    }
+    await runBatchStockGeneration(bot, ctx.chat.id, ctx.from!.id, parsed.count, parsed.topic);
   });
 
   // /batal — cancel any active conversational input
@@ -1113,6 +1246,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 .replace(/\s+/g, ' ')
                 .trim();
 
+              await ctx.api
+                .editMessageText(
+                  ctx.chat.id,
+                  activeInput.promptMessageId,
+                  '⏳ Sedang merangkai reply soft-sell halus via 9Router…',
+                )
+                .catch(() => {});
+
               const softSellText = await generateSoftSellReply({
                 storyParts: [item.caption_threads, ...existingReplies],
                 productHint: productHint || undefined,
@@ -1124,6 +1265,55 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 thread_replies: [...existingReplies, softSellText].slice(0, 6),
               });
             }
+          } else if (activeInput.field === 'topic') {
+            const newTopic = text.replace(/\s+/g, ' ').trim();
+            if (newTopic.length < 2) {
+              await ctx.reply('⚠️ Topik terlalu pendek. Ketik nama produk/topik baru atau tekan Batal.', {
+                reply_markup: buildCancelInputKeyboard(),
+              });
+              return;
+            }
+
+            const settings = await getSettings();
+            const currentMode = getDiscussionModeFromItem(item);
+            const avoidPrevious = recordDraftSeenIdea(
+              item.id,
+              `${item.product_name} — ${item.caption_threads}`,
+            );
+
+            await ctx.api
+              .editMessageText(
+                ctx.chat.id,
+                activeInput.promptMessageId,
+                `⏳ Sedang menyusun ulang draft #${item.id} dengan topik <b>${escapeHtml(newTopic)}</b>…`,
+                { parse_mode: 'HTML' },
+              )
+              .catch(() => {});
+
+            const generated = await generateDiscussionPost({
+              topic: newTopic,
+              mode: currentMode,
+              focusProduct: newTopic,
+              avoidPrevious,
+              settings,
+            });
+
+            const nextTitle = formatDiscussionDraftTitle(
+              currentMode,
+              newTopic,
+              newTopic,
+              generated.topicTag,
+            );
+            updated = await updateQueueItem(item.id, {
+              product_name: nextTitle,
+              category: newTopic,
+              caption_threads: generated.threads,
+              caption_x: generated.x,
+              thread_replies: generated.replies ?? [],
+              shopee_url: '',
+              topic_tag: generated.topicTag ?? item.topic_tag,
+            });
+            recordDraftSeenIdea(item.id, `${newTopic} — ${updated.caption_threads}`);
           } else {
             // field === 'caption' (works for both product caption & discussion text)
             if (item.post_type === 'discussion') {
@@ -1421,6 +1611,55 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             )
             .catch(() => {});
         }
+        return;
+      }
+
+      if (data === 'digest:stok3' && chatId) {
+        await ctx.answerCallbackQuery({ text: '📦 Menyiapkan 3 draft stok konten…' });
+        await runBatchStockGeneration(bot, chatId, userId, 3, '');
+        return;
+      }
+
+      if (data.startsWith('batchapprove:')) {
+        const rawIds = data.slice('batchapprove:'.length);
+        const ids = rawIds
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .slice(0, 10);
+
+        const enqueuedIds: number[] = [];
+        for (const draftId of ids) {
+          const enq = await enqueueDraft(draftId);
+          if (enq) {
+            enqueuedIds.push(enq.id);
+            draftSeenIdeas.delete(enq.id);
+          }
+        }
+
+        if (enqueuedIds.length === 0) {
+          await ctx.answerCallbackQuery({ text: 'Semua draft di batch ini sudah diproses/dibatalkan.' });
+          await ctx
+            .editMessageText('ℹ️ <i>Semua draft pada batch ini sudah diproses atau dibatalkan sebelumnya.</i>', {
+              parse_mode: 'HTML',
+            })
+            .catch(() => {});
+          return;
+        }
+
+        const skipped = ids.length - enqueuedIds.length;
+        await ctx.answerCallbackQuery({
+          text: `✅ ${enqueuedIds.length} draft masuk antrean!`,
+        });
+        const idList = enqueuedIds.map((id) => `#${id}`).join(', ');
+        const skippedNote =
+          skipped > 0 ? `\n<i>(${skipped} draft lainnya sudah diproses/dibatalkan sebelumnya)</i>` : '';
+        await ctx
+          .editMessageText(
+            `✅ <b>${enqueuedIds.length} draft (${idList}) berhasil dimasukkan ke antrean!</b>${skippedNote}\nKetik /antrean untuk melihat urutan tayang.`,
+            { parse_mode: 'HTML' },
+          )
+          .catch(() => {});
         return;
       }
 
@@ -1891,6 +2130,39 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
           parse_mode: 'HTML',
           reply_markup: buildDiscussionKeyboard(updated),
+        });
+        return;
+      }
+
+      if (action === 'dtopic') {
+        if (!chatId || !messageId) return;
+        await ctx.answerCallbackQuery();
+        const prev = pendingInputs.get(userId);
+        if (prev) {
+          await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+        }
+        const sent = await ctx.api.sendMessage(
+          chatId,
+          [
+            `🎯 <b>Ganti Topik / Produk Diskusi (#${item.id})</b>`,
+            `Saat ini: <code>${escapeHtml(item.product_name)}</code>`,
+            '',
+            'Ketik nama produk atau topik baru yang ingin dibahas (AI akan langsung generate ulang dengan mode saat ini):',
+            '<i>Contoh: kipas angin portable, sunscreen kulit berminyak, atau tips belanja anak kos</i>',
+          ].join('\n'),
+          {
+            parse_mode: 'HTML',
+            reply_markup: buildCancelInputKeyboard(),
+          },
+        );
+        pendingInputs.set(userId, {
+          kind: 'draft_edit',
+          draftId: item.id,
+          field: 'topic',
+          previewChatId: chatId,
+          previewMessageId: messageId,
+          promptMessageId: sent.message_id,
+          expiresAt: Date.now() + 10 * 60 * 1000,
         });
         return;
       }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildBatchStockSummaryHtml,
+  buildBatchStockSummaryKeyboard,
   buildDigestKeyboard,
   buildDiscussionKeyboard,
   buildDiscussionPreviewHtml,
@@ -125,6 +127,7 @@ describe('formatters & sanitization', () => {
     expect(digestJson).toContain('trend:discuss:umum');
     expect(digestJson).toContain('trend:story:umum');
     expect(digestJson).toContain('digest:trending');
+    expect(digestJson).toContain('digest:stok3');
     expect(digestJson).toContain('digest:queue');
 
     // Verify 3-way banner style rotation B -> A -> P -> B
@@ -171,6 +174,13 @@ describe('formatters & sanitization', () => {
     expect(discHtml).toContain('Obrolan Organik');
     const discKb = buildDiscussionKeyboard(discussionItem);
     expect(discKb.inline_keyboard.length).toBe(4);
+    expect(JSON.stringify(discKb.inline_keyboard)).toContain('dtopic:99');
+
+    const batchHtml = buildBatchStockSummaryHtml([discussionItem], 0, 'skincare');
+    expect(batchHtml).toContain('Stok Konten Selesai');
+    expect(batchHtml).toContain('#99');
+    const batchKb = JSON.stringify(buildBatchStockSummaryKeyboard([99, 100]).inline_keyboard);
+    expect(batchKb).toContain('batchapprove:99,100');
 
     const spillItem: QueueItem = { ...discussionItem, caption_style: 'santai' };
     expect(buildDiscussionPreviewHtml(spillItem)).toContain('Spill Rekomendasi');

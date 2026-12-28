@@ -159,18 +159,23 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
     .text('🔄 Ganti Produk/Ide', `dregen:${item.id}`)
     .text(nextModeLabel, `dmode:${item.id}`)
     .row()
+    .text('🎯 Ganti Topik', `dtopic:${item.id}`)
     .text('✏️ Edit Teks', `dedit:${item.id}`)
-    .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
     .row();
 
   if (mode === 'cerita') {
-    kb.text(
-      item.shopee_url ? '🛍️ Edit/Hapus Soft-Sell' : '🛍️ + Soft-Sell Link',
-      `dsoftsell:${item.id}`,
-    ).row();
+    kb.text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
+      .text(
+        item.shopee_url ? '🛍️ Edit/Hapus Soft-Sell' : '🛍️ + Soft-Sell Link',
+        `dsoftsell:${item.id}`,
+      )
+      .row()
+      .text('❌ Batal', `cancel:${item.id}`);
+  } else {
+    kb.text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
+      .text('❌ Batal', `cancel:${item.id}`);
   }
 
-  kb.text('❌ Batal', `cancel:${item.id}`);
   return kb;
 }
 
@@ -215,7 +220,46 @@ export function buildDigestKeyboard(): InlineKeyboard {
     .text('📖 Buat Utas Cerita', 'trend:story:umum')
     .text('🔥 Cek Trending', 'digest:trending')
     .row()
+    .text('📦 Stok 3 Draft', 'digest:stok3')
     .text('📋 Lihat Antrean', 'digest:queue');
+}
+
+export function buildBatchStockSummaryHtml(
+  drafts: QueueItem[],
+  failedCount: number,
+  topic: string,
+): string {
+  const header = topic
+    ? `📦 <b>Stok Konten Selesai (Topik: ${escapeHtml(topic)})</b>`
+    : '📦 <b>Stok Konten Selesai (Sesuai Tren Hari Ini)</b>';
+
+  const lines = [header, `✅ Berhasil dibuat: <b>${drafts.length} draft</b>`];
+  if (failedCount > 0) {
+    lines.push(`⚠️ Gagal dibuat: <b>${failedCount}</b>`);
+  }
+
+  if (drafts.length > 0) {
+    lines.push('');
+    drafts.forEach((d, idx) => {
+      const mode = getDiscussionModeFromItem(d);
+      const badge = mode === 'cerita' ? '📖 Utas' : mode === 'spill' ? '🎯 Spill' : '💬 Obrolan';
+      lines.push(`${idx + 1}. <b>#${d.id}</b> [${badge}] ${escapeHtml(d.product_name.slice(0, 55))}`);
+    });
+    lines.push(
+      '',
+      '<i>Kamu bisa review/edit satu per satu di atas, atau klik tombol di bawah untuk langsung memasukkan semua draft aktif ke antrean.</i>',
+    );
+  }
+  return lines.join('\n');
+}
+
+export function buildBatchStockSummaryKeyboard(draftIds: number[]): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  if (draftIds.length > 0) {
+    kb.text(`✅ Masuk Antrean Semua (${draftIds.length})`, `batchapprove:${draftIds.join(',')}`).row();
+  }
+  kb.text('❌ Tutup', 'ui:close');
+  return kb;
 }
 
 export function formatTemplateMessage(): string {
@@ -250,6 +294,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /format — Template format pengiriman produk siap copy',
     '• /trending — Riset produk viral 7 hari terakhir via YouTube ID & Google Trends (bisa <code>/trending niche</code>)',
     '• /diskusi — Generate post organik sesuai tren (bisa <code>/diskusi topik</code>, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> untuk utas bersambung)',
+    '• /stok — Generate 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 skincare</code>)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
