@@ -490,6 +490,73 @@ export async function generateDiscussionPost(
   };
 }
 
+export interface GenerateSoftSellReplyInput {
+  storyParts: string[];
+  productHint?: string;
+  shopeeUrl: string;
+}
+
+/**
+ * Generates a subtle, non-spammy final reply for a story thread that organically
+ * bridges the story into a Shopee product recommendation link.
+ */
+export async function generateSoftSellReply(
+  input: GenerateSoftSellReplyInput,
+): Promise<string> {
+  const env = getEnv();
+  const client = getAIClient();
+  const fallbackBody = input.productHint
+    ? `Btw buat yang penasaran sama ${input.productHint} yang aku bahas di atas, ini link tokonya yang amanah kemarin aku cek 👇`
+    : 'Btw buat yang penasaran barang yang aku ceritain di atas, link produknya aku taruh di sini ya biar gampang nyarinya 👇';
+
+  try {
+    const storyContext = input.storyParts
+      .map((p, idx) => `Bagian ${idx + 1}: ${p}`)
+      .join('\n');
+
+    const response = await client.chat.completions.create({
+      model: env.NINEROUTER_CAPTION_MODEL,
+      temperature: 0.8,
+      max_tokens: 180,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Kamu menulis 1 reply penutup (soft-selling sangat halus) untuk utas cerita Threads Indonesia.',
+            'Aturan wajib:',
+            '- Tulis HANYA 1-2 kalimat pendek yang super natural seperti teman berbagi info, BUKAN iklan hard-sell.',
+            '- JANGAN sertakan URL, JANGAN pakai hashtag (#), JANGAN pakai kata "affiliate" atau "buruan checkout".',
+            '- Maksimal 170 karakter, akhiri dengan ajakan halus seperti "bisa cek di sini ya 👇".',
+            '- Kembalikan teks reply langsung tanpa tanda kutip dan tanpa JSON.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: [
+            'Ringkasan utas cerita:',
+            storyContext,
+            '',
+            input.productHint
+              ? `Produk yang ingin disisipkan secara halus: ${input.productHint}`
+              : 'Sisipkan rekomendasi link produk terkait cerita di atas secara halus.',
+          ].join('\n'),
+        },
+      ],
+    });
+
+    const raw = (response.choices[0]?.message?.content ?? '')
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .replaceAll(input.shopeeUrl, '')
+      .trim();
+
+    const body = raw.length >= 12 ? raw : fallbackBody;
+    return fitCaptionWithUrl(body, input.shopeeUrl, 480);
+  } catch (err) {
+    console.warn('[ai:softsell] Fallback ke template halus:', err);
+    return fitCaptionWithUrl(fallbackBody, input.shopeeUrl, 480);
+  }
+}
+
 export interface ModelCheckResult {
   ok: boolean;
   model: string;

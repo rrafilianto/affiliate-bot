@@ -26,6 +26,7 @@ export interface BotSettings {
   default_link_mode: LinkMode;
   default_caption_style: CaptionStyle;
   default_use_topic_tag: boolean;
+  smart_queue_mixing: boolean;
   watermark_text: string;
   accent_color: string;
   no_discount_badge: string;
@@ -94,6 +95,7 @@ export interface PostLog {
   metrics_updated_at: string | null;
   posted_at: string;
   created_at: string;
+  queue_items?: { product_name: string } | null;
 }
 
 export interface AppToken {
@@ -126,4 +128,7 @@ export interface PublishResult {
   postId: string;
   replyId?: string | null;
   postUrl?: string | null;
+  publishedReplyCount?: number;
+  partialWarning?: string | null;
+  remainingReplies?: string[];
 }

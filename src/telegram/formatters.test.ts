@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildDigestKeyboard,
   buildDiscussionKeyboard,
   buildDiscussionPreviewHtml,
   buildDraftPreviewCaption,
   buildQueueKeyboard,
+  formatQueueListMessage,
   nextDiscussionMode,
 } from './formatters.js';
 import { nextBannerStyle, renderSettingsMenu, type SettingsView } from './settings.menu.js';
@@ -87,6 +89,7 @@ describe('formatters & sanitization', () => {
       default_link_mode: 'reply',
       default_caption_style: 'variatif',
       default_use_topic_tag: false,
+      smart_queue_mixing: true,
       watermark_text: '',
       accent_color: '#EE4D2D',
       no_discount_badge: 'REKOMENDASI',
@@ -116,6 +119,13 @@ describe('formatters & sanitization', () => {
 
     const qKb = buildQueueKeyboard([]);
     expect(qKb.inline_keyboard.length).toBe(1); // Refresh + Tutup row
+
+    const digestKb = buildDigestKeyboard();
+    const digestJson = JSON.stringify(digestKb.inline_keyboard);
+    expect(digestJson).toContain('trend:discuss:umum');
+    expect(digestJson).toContain('trend:story:umum');
+    expect(digestJson).toContain('digest:trending');
+    expect(digestJson).toContain('digest:queue');
 
     // Verify 3-way banner style rotation B -> A -> P -> B
     expect(nextBannerStyle('B')).toBe('A');
@@ -181,5 +191,30 @@ describe('formatters & sanitization', () => {
     expect(storyHtml).toContain('[1/4] Post Utama:');
     expect(storyHtml).toContain('[2/4] Reply 1:');
     expect(storyHtml).toContain('[4/4] Reply 3:');
+
+    const storyKb = buildDiscussionKeyboard(storyItem);
+    expect(JSON.stringify(storyKb.inline_keyboard)).toContain('dsoftsell:99');
+
+    const softSellStory: QueueItem = { ...storyItem, shopee_url: 'https://s.shopee.co.id/soft' };
+    expect(buildDiscussionPreviewHtml(softSellStory)).toContain('Soft-Sell: <b>ON</b>');
+
+    // Verify /antrean shows priority button for item #2+ and failed retry buttons
+    const qItems: QueueItem[] = [
+      { ...discussionItem, id: 10, status: 'queued', priority: 2 },
+      { ...discussionItem, id: 11, status: 'queued', priority: 0 },
+    ];
+    const failedItems: QueueItem[] = [
+      { ...discussionItem, id: 12, status: 'failed', last_error: 'Timeout 504' },
+    ];
+    const queueMsg = formatQueueListMessage(qItems, settings, 2, failedItems);
+    expect(queueMsg).toContain('Smart Mix: <b>ON</b>');
+    expect(queueMsg).toContain('⭐');
+    expect(queueMsg).toContain('Gagal Posting (1)');
+    expect(queueMsg).toContain('Timeout 504');
+
+    const queueFullKb = JSON.stringify(buildQueueKeyboard(qItems, failedItems).inline_keyboard);
+    expect(queueFullKb).not.toContain('q:up:10');
+    expect(queueFullKb).toContain('q:up:11');
+    expect(queueFullKb).toContain('q:retry:12');
   });
 });

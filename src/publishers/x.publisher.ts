@@ -2,6 +2,7 @@ import { TwitterApi } from 'twitter-api-v2';
 import { getEnv } from '../config/env.js';
 import { downloadImageFromStorage } from '../db/storage.repo.js';
 import { pickRandomReplyText } from '../db/settings.repo.js';
+import { withTransientRetry } from '../utils/retry.js';
 import type { BotSettings, PublishResult, QueueItem } from '../types/index.js';
 import type { SocialPublisher } from './publisher.interface.js';
 
@@ -65,6 +66,9 @@ export class XPublisher implements SocialPublisher {
 
     const postId = tweetRes.data.id;
     let replyId: string | null = null;
+    let publishedReplyCount = 0;
+    let partialWarning: string | null = null;
+    let remainingReplies: string[] = [];
 
     const storyReplies = isDiscussion
       ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
@@ -72,15 +76,38 @@ export class XPublisher implements SocialPublisher {
 
     if (storyReplies.length > 0) {
       let parentId = postId;
-      for (const partText of storyReplies) {
-        const replyRes = await client.v2.reply(partText.slice(0, 275), parentId);
-        parentId = replyRes.data.id;
-        replyId = parentId;
+      for (let i = 0; i < storyReplies.length; i++) {
+        const partText = storyReplies[i].slice(0, 275);
+        try {
+          const replyRes = await withTransientRetry(
+            () => client.v2.reply(partText, parentId),
+            { maxRetries: 2, baseDelayMs: 4000 },
+          );
+          parentId = replyRes.data.id;
+          replyId = parentId;
+          publishedReplyCount += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const totalParts = 1 + storyReplies.length;
+          partialWarning = `Utas X terbit ${1 + publishedReplyCount}/${totalParts} bagian. Reply ${i + 1} gagal: ${msg}`;
+          remainingReplies = storyReplies.slice(i);
+          break;
+        }
       }
     } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       const replyText = pickRandomReplyText(settings, item.shopee_url);
-      const replyRes = await client.v2.reply(replyText, postId);
-      replyId = replyRes.data.id;
+      try {
+        const replyRes = await withTransientRetry(
+          () => client.v2.reply(replyText, postId),
+          { maxRetries: 2, baseDelayMs: 4000 },
+        );
+        replyId = replyRes.data.id;
+        publishedReplyCount = 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        partialWarning = `Tweet utama terbit, tapi reply link Shopee gagal: ${msg}`;
+        remainingReplies = [replyText];
+      }
     }
 
     return {
@@ -88,6 +115,9 @@ export class XPublisher implements SocialPublisher {
       postId,
       replyId,
       postUrl: `https://x.com/i/web/status/${postId}`,
+      publishedReplyCount,
+      partialWarning,
+      remainingReplies,
     };
   }
 }

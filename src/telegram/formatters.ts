@@ -122,7 +122,7 @@ export function buildDiscussionPreviewHtml(item: QueueItem): string {
   const lines = [
     `💬 <b>Preview Draft Diskusi #${item.id}</b>`,
     `📌 <b>${escapeHtml(item.product_name)}</b>`,
-    `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
+    `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>${item.shopee_url ? ' | 🛍️ Soft-Sell: <b>ON</b>' : ''}`,
     '',
   ];
 
@@ -152,7 +152,7 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
         ? '🎯 Ke Mode Spill'
         : '💬 Ke Mode Obrolan';
 
-  return new InlineKeyboard()
+  const kb = new InlineKeyboard()
     .text('✅ Masuk Antrean', `approve:${item.id}`)
     .text('🚀 Post Sekarang', `postdraft:${item.id}`)
     .row()
@@ -161,8 +161,17 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
     .row()
     .text('✏️ Edit Teks', `dedit:${item.id}`)
     .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
-    .row()
-    .text('❌ Batal', `cancel:${item.id}`);
+    .row();
+
+  if (mode === 'cerita') {
+    kb.text(
+      item.shopee_url ? '🛍️ Edit/Hapus Soft-Sell' : '🛍️ + Soft-Sell Link',
+      `dsoftsell:${item.id}`,
+    ).row();
+  }
+
+  kb.text('❌ Batal', `cancel:${item.id}`);
+  return kb;
 }
 
 export function buildDraftEditKeyboard(item: QueueItem): InlineKeyboard {
@@ -175,16 +184,38 @@ export function buildDraftEditKeyboard(item: QueueItem): InlineKeyboard {
     .text('⬅️ Kembali ke Preview', `editback:${item.id}`);
 }
 
-export function buildQueueKeyboard(items: QueueItem[]): InlineKeyboard {
+export function buildQueueKeyboard(items: QueueItem[], failedItems: QueueItem[] = []): InlineKeyboard {
   const kb = new InlineKeyboard();
-  // Show direct Post & Delete buttons for the top 6 queued items to keep keyboard compact on mobile
-  for (const item of items.slice(0, 6)) {
+  // Show direct Priority Up, Post & Delete buttons for the top 6 queued items
+  items.slice(0, 6).forEach((item, idx) => {
+    if (idx > 0) {
+      kb.text(`⬆️ #${item.id}`, `q:up:${item.id}`);
+    }
     kb.text(`🚀 Post #${item.id}`, `q:post:${item.id}`)
-      .text(`🗑 Hapus #${item.id}`, `q:del:${item.id}`)
+      .text(`🗑 #${item.id}`, `q:del:${item.id}`)
+      .row();
+  });
+
+  // Show direct Retry & Delete buttons for failed items (up to 4)
+  for (const failed of failedItems.slice(0, 4)) {
+    kb.text(`🔁 Retry #${failed.id}`, `q:retry:${failed.id}`)
+      .text(`🗑 Hapus #${failed.id}`, `q:del:${failed.id}`)
       .row();
   }
+
   kb.text('🔄 Refresh', 'q:refresh').text('❌ Tutup', 'ui:close');
   return kb;
+}
+
+export function buildDigestKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('💬 Buat Diskusi', 'trend:discuss:umum')
+    .text('🎯 Buat Spill', 'trend:spill:umum')
+    .row()
+    .text('📖 Buat Utas Cerita', 'trend:story:umum')
+    .text('🔥 Cek Trending', 'digest:trending')
+    .row()
+    .text('📋 Lihat Antrean', 'digest:queue');
 }
 
 export function formatTemplateMessage(): string {
@@ -238,39 +269,58 @@ export function formatQueueListMessage(
   items: QueueItem[],
   settings: BotSettings,
   totalCount?: number,
+  failedItems: QueueItem[] = [],
 ): string {
   const total = totalCount ?? items.length;
-  if (items.length === 0) {
-    return '📭 <b>Antrean kosong.</b>\nKirim foto/screenshot + link Shopee untuk menambahkan produk baru.';
+  if (items.length === 0 && failedItems.length === 0) {
+    return '📭 <b>Antrean kosong.</b>\nKirim foto + link Shopee atau buat /diskusi untuk menambahkan postingan baru.';
   }
 
   const lines = [
-    `📋 <b>Antrean Aktif (${total} produk${total > items.length ? `, menampilkan ${items.length} teratas` : ''})</b>`,
-    `⏰ Slot harian: <b>${escapeHtml(settings.post_times.join(', '))}</b> (${escapeHtml(settings.timezone)})`,
+    `📋 <b>Antrean Aktif (${total} item${total > items.length ? `, menampilkan ${items.length} teratas` : ''})</b>`,
+    `⏰ Slot harian: <b>${escapeHtml(settings.post_times.join(', '))}</b> (${escapeHtml(settings.timezone)}) | 🔀 Smart Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b>`,
     '',
   ];
 
-  items.forEach((item, idx) => {
-    lines.push(
-      `${idx + 1}. <b>#${item.id}</b> ${escapeHtml(item.product_name.slice(0, 55))}`,
-    );
-    if (item.post_type === 'discussion') {
-      const partsCount = 1 + (item.thread_replies?.length ?? 0);
-      const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
-      lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
-    } else {
-      const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
-      const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
-      const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
-      const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
+  if (items.length === 0) {
+    lines.push('<i>Belum ada item berstatus antrean.</i>');
+  } else {
+    items.forEach((item, idx) => {
+      const priorityBadge = item.priority > 0 ? ' ⭐' : '';
       lines.push(
-        `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
+        `${idx + 1}. <b>#${item.id}</b>${priorityBadge} ${escapeHtml(item.product_name.slice(0, 55))}`,
       );
-    }
-  });
+      if (item.post_type === 'discussion') {
+        const partsCount = 1 + (item.thread_replies?.length ?? 0);
+        const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
+        const softSellNote = item.shopee_url ? ' | 🛍️ Soft-Sell' : '';
+        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${softSellNote}`);
+      } else {
+        const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
+        const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
+        const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+        const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
+        lines.push(
+          `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
+        );
+      }
+    });
+  }
+
+  if (failedItems.length > 0) {
+    lines.push('', `⚠️ <b>Gagal Posting (${failedItems.length}):</b>`);
+    failedItems.slice(0, 6).forEach((failed) => {
+      const errSnippet = failed.last_error
+        ? escapeHtml(failed.last_error.slice(0, 90))
+        : 'Error tidak diketahui';
+      lines.push(
+        `• <b>#${failed.id}</b> ${escapeHtml(failed.product_name.slice(0, 45))}\n  <code>${errSnippet}</code>`,
+      );
+    });
+  }
 
   lines.push('');
-  lines.push('Tap tombol di bawah untuk langsung posting/hapus, atau <code>/hapus &lt;id&gt;</code>.');
+  lines.push('Tap <b>⬆️</b> untuk naikkan prioritas, <b>🚀 Post</b>, <b>🔁 Retry</b>, atau <code>/hapus &lt;id&gt;</code>.');
   return lines.join('\n');
 }
 
@@ -286,7 +336,7 @@ export function formatDigestMessage(
 
   const lines = [
     `☀️ <b>Rangkuman "Best Deal" Hari Ini</b>`,
-    `🗓 Zona waktu: <b>${escapeHtml(settings.timezone)}</b> | Total antrean: <b>${total}</b>`,
+    `🗓 Zona waktu: <b>${escapeHtml(settings.timezone)}</b> | Total antrean: <b>${total}</b>${settings.smart_queue_mixing !== false ? ' | 🔀 Smart Mix' : ''}`,
     '',
   ];
 
@@ -333,6 +383,7 @@ export function formatPerformanceReport(data: PerformanceReportData): string {
 
   const blocks = [
     formatGroupBlock('📌 Tipe Post', data.byPostType),
+    formatGroupBlock('🎭 Mode Diskusi', data.byDiscussionMode),
     formatGroupBlock('🎨 Gaya Banner (Produk)', data.byBannerStyle),
     formatGroupBlock('🔗 Posisi Link (Produk)', data.byLinkMode),
     formatGroupBlock('✍️ Gaya Caption (Produk)', data.byCaptionStyle),
@@ -343,6 +394,22 @@ export function formatPerformanceReport(data: PerformanceReportData): string {
     sections.push('', ...blocks.join('\n\n').split('\n'));
   } else {
     sections.push('', '<i>Belum ada data post sukses dalam periode ini.</i>');
+  }
+
+  if (data.topPosts && data.topPosts.length > 0) {
+    const medals = ['🥇', '🥈', '🥉'];
+    sections.push('', '<b>🏆 Top 3 Post Terbaik:</b>');
+    data.topPosts.forEach((p, idx) => {
+      const medal = medals[idx] ?? `${idx + 1}.`;
+      const shortTitle = escapeHtml(p.title.slice(0, 50));
+      const titleHtml = p.postUrl
+        ? `<a href="${escapeHtml(p.postUrl)}">${shortTitle}</a>`
+        : `<b>${shortTitle}</b>`;
+      const repostPart = p.reposts > 0 ? ` | ${p.reposts} reposts` : '';
+      sections.push(
+        `${medal} ${titleHtml} (${escapeHtml(p.typeLabel)})\n   👀 <b>${p.views}</b> views | ❤️ ${p.likes} | 💬 ${p.replies}${repostPart}`,
+      );
+    });
   }
 
   if (data.recentErrors.length > 0) {

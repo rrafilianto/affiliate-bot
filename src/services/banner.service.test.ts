@@ -15,6 +15,7 @@ const mockSettings: BotSettings = {
   default_link_mode: 'reply',
   default_caption_style: 'variatif',
   default_use_topic_tag: false,
+  smart_queue_mixing: true,
   watermark_text: '@radardiskon_id',
   accent_color: '#EE4D2D',
   no_discount_badge: 'REKOMENDASI',

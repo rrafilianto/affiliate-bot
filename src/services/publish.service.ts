@@ -9,6 +9,7 @@ import type { SocialPublisher } from '../publishers/publisher.interface.js';
 import { ThreadsPublisher } from '../publishers/threads.publisher.js';
 import { XPublisher } from '../publishers/x.publisher.js';
 import { escapeHtml } from '../telegram/formatters.js';
+import { withTransientRetry } from '../utils/retry.js';
 
 const publishers: SocialPublisher[] = [new ThreadsPublisher(), new XPublisher()];
 
@@ -53,10 +54,22 @@ export async function publishItem(
 
   const results: PublishResult[] = [];
   const errors: Array<{ platform: string; message: string }> = [];
+  const isScheduled = triggerLabel.toLowerCase().startsWith('jadwal');
+  const retryDelayMs = isScheduled ? 45_000 : 12_000;
 
   for (const pub of activePublishers) {
     try {
-      const res = await pub.publish(item, settings);
+      // Transient 5xx/timeout retry ONLY happens if the main post itself failed before publishing
+      // (reply errors after main postId exist are caught inside publisher and returned as partialWarning)
+      const res = await withTransientRetry(() => pub.publish(item, settings), {
+        maxRetries: 1,
+        baseDelayMs: retryDelayMs,
+        onRetry: (err, attempt, delayMs) => {
+          console.warn(
+            `[publish:${pub.platform}] Error sementara pada #${item.id}, auto-retry ${attempt}/1 dalam ${Math.round(delayMs / 1000)}d: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        },
+      });
       results.push(res);
 
       await insertPostLog({
@@ -71,6 +84,7 @@ export async function publishItem(
         link_mode: item.link_mode,
         caption_style: item.caption_style,
         use_topic_tag: item.use_topic_tag,
+        error_message: res.partialWarning ?? null,
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -90,7 +104,9 @@ export async function publishItem(
     }
   }
 
-  if (results.length > 0 && errors.length === 0) {
+  const partialWarnings = results.filter((r) => Boolean(r.partialWarning));
+
+  if (results.length > 0 && errors.length === 0 && partialWarnings.length === 0) {
     await updateQueueItem(item.id, {
       status: 'posted',
       posted_at: new Date().toISOString(),
@@ -125,8 +141,14 @@ export async function publishItem(
       }),
     ];
     await notifyAdmin(bot, lines.join('\n'));
-  } else if (results.length > 0 && errors.length > 0) {
-    const errText = errors.map((e) => `${e.platform}: ${e.message}`).join(' | ');
+  } else if (results.length > 0) {
+    const warnParts = [
+      ...partialWarnings.map((r) => `${r.platform}: ${r.partialWarning}`),
+      ...errors.map((e) => `${e.platform}: ${e.message}`),
+    ];
+    const errText = warnParts.join(' | ');
+
+    // Always mark as 'posted' when main post already went live so Retry never creates duplicate posts
     await updateQueueItem(item.id, {
       status: 'posted',
       posted_at: new Date().toISOString(),
@@ -134,12 +156,28 @@ export async function publishItem(
     });
 
     const lines = [
-      `⚠️ <b>Posting Sebagian Berhasil (${escapeHtml(triggerLabel)})</b>`,
+      `⚠️ <b>Posting Terbit Sebagian (${escapeHtml(triggerLabel)})</b>`,
       `📦 <b>#${item.id}</b> — ${escapeHtml(item.product_name)}`,
+      '<i>Post utama sudah terbit — status ditandai selesai agar tidak terjadi posting dobel.</i>',
       '',
-      ...results.map((r) => `✅ <b>${r.platform}:</b> ${r.postUrl ? escapeHtml(r.postUrl) : r.postId}`),
+      ...results.map((r) => {
+        const label = r.platform === 'threads' ? 'Threads' : 'X';
+        const linkPart = r.postUrl ? `<a href="${escapeHtml(r.postUrl)}">Lihat Post</a>` : `ID: <code>${escapeHtml(r.postId)}</code>`;
+        return r.partialWarning
+          ? `⚠️ <b>${label}:</b> ${linkPart}\n   <code>${escapeHtml(r.partialWarning.slice(0, 220))}</code>`
+          : `✅ <b>${label}:</b> ${linkPart}`;
+      }),
       ...errors.map((e) => `❌ <b>${e.platform}:</b> <code>${escapeHtml(e.message)}</code>`),
     ];
+
+    const missingReplies = partialWarnings.flatMap((r) => r.remainingReplies ?? []);
+    if (missingReplies.length > 0) {
+      lines.push('', '<b>📋 Sisa Reply yang Belum Terkirim (bisa copy-paste manual):</b>');
+      missingReplies.slice(0, 4).forEach((text, idx) => {
+        lines.push(`${idx + 1}. <pre>${escapeHtml(text.slice(0, 495))}</pre>`);
+      });
+    }
+
     await notifyAdmin(bot, lines.join('\n'));
   } else {
     const errText = errors.map((e) => `${e.platform}: ${e.message}`).join(' | ');
@@ -165,11 +203,12 @@ export async function publishNextFromQueue(
   bot: Bot | null,
   triggerLabel: string,
 ): Promise<PublishExecutionSummary> {
-  const claimed = await claimNextQueuedItem();
+  const settings = await getSettings();
+  const claimed = await claimNextQueuedItem({ smartMix: settings.smart_queue_mixing !== false });
   if (!claimed) {
     await notifyAdmin(
       bot,
-      `ℹ️ <b>Slot ${escapeHtml(triggerLabel)} dilewati</b>\nAntrean kosong. Kirim foto/screenshot + link Shopee untuk mengisi antrean.`,
+      `ℹ️ <b>Slot ${escapeHtml(triggerLabel)} dilewati</b>\nAntrean kosong. Kirim foto + link Shopee atau buat /diskusi untuk mengisi antrean.`,
     );
     return { item: null, results: [], errors: [] };
   }

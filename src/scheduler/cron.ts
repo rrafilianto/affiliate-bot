@@ -6,7 +6,8 @@ import { publishNextFromQueue } from '../services/publish.service.js';
 import { buildMorningDigestHtml, syncInsightsAndBuildReportHtml } from '../services/report.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
-import { escapeHtml } from '../telegram/formatters.js';
+import { getAppToken } from '../db/tokens.repo.js';
+import { buildDigestKeyboard, escapeHtml } from '../telegram/formatters.js';
 
 function hhmmToCron(hhmm: string): string {
   const [hourStr, minStr] = hhmm.trim().split(':');
@@ -79,7 +80,7 @@ export class DynamicScheduler {
     const jitterMax = Math.max(0, settings.schedule_jitter_minutes || 0);
     this.lastSignature = scheduleSignature(settings);
 
-    // 1. Morning digest (default 07:30)
+    // 1. Morning digest (default 07:30) with quick slot-fill buttons
     const digestTask = cron.schedule(
       hhmmToCron(settings.digest_time),
       async () => {
@@ -88,6 +89,7 @@ export class DynamicScheduler {
           await this.bot.api.sendMessage(env.TELEGRAM_ADMIN_CHAT_ID, html, {
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },
+            reply_markup: buildDigestKeyboard(),
           });
         } catch (err) {
           console.error('[cron:digest] error:', err);
@@ -154,9 +156,9 @@ export class DynamicScheduler {
     );
     this.tasks.push(reportTask);
 
-    // 4. Weekly Threads Long-Lived Token auto-refresh (every Monday 03:00)
+    // 4. Daily Threads Long-Lived Token check + auto-refresh (<20 days) + H-7 expiry warning (03:00 daily)
     const tokenTask = cron.schedule(
-      '0 3 * * 1',
+      '0 3 * * *',
       async () => {
         try {
           const res = await refreshThreadsLongLivedToken();
@@ -166,16 +168,24 @@ export class DynamicScheduler {
               `🔑 <b>Threads Access Token berhasil di-refresh otomatis!</b>\nBerlaku sampai: <code>${escapeHtml(res.expiresAt ?? '-')}</code>`,
               { parse_mode: 'HTML' },
             );
-          } else {
-            console.log(`[cron:token] Skip refresh: ${res.reason}`);
+            return;
           }
+          console.log(`[cron:token] Skip refresh: ${res.reason}`);
         } catch (err) {
           console.error('[cron:token] error:', err);
           const msg = err instanceof Error ? err.message : String(err);
+          const dbToken = await getAppToken('threads').catch(() => null);
+          const daysLeft = dbToken?.expires_at
+            ? Math.max(0, Math.ceil((new Date(dbToken.expires_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+            : null;
+          const urgency =
+            daysLeft !== null && daysLeft <= 7
+              ? `\n🚨 <b>Sisa masa berlaku token: ~${daysLeft} hari!</b> Segera perbarui di Meta Dashboard.`
+              : '';
           await this.bot.api
             .sendMessage(
               env.TELEGRAM_ADMIN_CHAT_ID,
-              `⚠️ <b>Gagal auto-refresh Threads Token!</b>\n<code>${escapeHtml(msg)}</code>`,
+              `⚠️ <b>Gagal auto-refresh Threads Token!</b>${urgency}\n<code>${escapeHtml(msg)}</code>`,
               { parse_mode: 'HTML' },
             )
             .catch(() => {});

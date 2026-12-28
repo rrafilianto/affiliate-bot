@@ -1,5 +1,5 @@
 import { getSupabase } from './supabase.js';
-import type { QueueItem, QueueStatus } from '../types/index.js';
+import type { PostType, QueueItem, QueueStatus } from '../types/index.js';
 
 export type CreateQueueDraftInput = Omit<
   QueueItem,
@@ -145,15 +145,124 @@ export async function findDuplicateShopeeUrl(shopeeUrl: string): Promise<QueueIt
   return (data as QueueItem) ?? null;
 }
 
+export async function listFailedItems(limit = 10): Promise<QueueItem[]> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('queue_items')
+    .select('*')
+    .eq('status', 'failed')
+    .order('updated_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw new Error(`Gagal membaca item gagal: ${error.message}`);
+  }
+  return (data ?? []) as QueueItem[];
+}
+
+export async function getLastPostedType(): Promise<PostType | null> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('queue_items')
+    .select('post_type')
+    .eq('status', 'posted')
+    .order('posted_at', { ascending: false, nullsFirst: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return ((data as { post_type?: PostType }).post_type ?? 'product') as PostType;
+}
+
+/**
+ * Selects the next queued item, alternating product vs discussion posts within the same priority tier
+ * when smartMix is enabled, while strictly respecting manually prioritized items (higher priority).
+ */
+export function selectNextQueueItem(
+  items: QueueItem[],
+  lastPostedType: PostType | null,
+  smartMix: boolean,
+): QueueItem | null {
+  if (items.length === 0) return null;
+  if (!smartMix || !lastPostedType) return items[0];
+
+  const topPriority = items[0].priority;
+  const sameTier = items.filter((i) => i.priority === topPriority);
+  const alternate = sameTier.find((i) => (i.post_type ?? 'product') !== lastPostedType);
+  return alternate ?? items[0];
+}
+
+/**
+ * Simulates the upcoming smart-mixed publish order for display in Morning Digest / Queue preview.
+ */
+export function orderQueueWithSmartMix(
+  items: QueueItem[],
+  lastPostedType: PostType | null,
+  smartMix: boolean,
+): QueueItem[] {
+  if (!smartMix || items.length <= 1) return [...items];
+  const remaining = [...items];
+  const ordered: QueueItem[] = [];
+  let prevType = lastPostedType;
+
+  while (remaining.length > 0) {
+    const chosen = selectNextQueueItem(remaining, prevType, true);
+    if (!chosen) break;
+    ordered.push(chosen);
+    prevType = chosen.post_type ?? 'product';
+    const idx = remaining.findIndex((r) => r.id === chosen.id);
+    if (idx >= 0) remaining.splice(idx, 1);
+  }
+  return ordered;
+}
+
+/**
+ * Moves a queued item to the very top of the queue by setting priority = maxQueuedPriority + 1.
+ */
+export async function bumpQueueItemPriority(id: number): Promise<QueueItem | null> {
+  const supabase = getSupabase();
+  const { data: topRows, error: topErr } = await supabase
+    .from('queue_items')
+    .select('priority')
+    .eq('status', 'queued')
+    .order('priority', { ascending: false })
+    .limit(1);
+
+  if (topErr) {
+    throw new Error(`Gagal membaca prioritas tertinggi: ${topErr.message}`);
+  }
+
+  const maxPriority = (topRows?.[0] as { priority?: number } | undefined)?.priority ?? 0;
+  const nextPriority = Math.max(1, maxPriority + 1);
+
+  const { data, error } = await supabase
+    .from('queue_items')
+    .update({ priority: nextPriority })
+    .eq('id', id)
+    .eq('status', 'queued')
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal menaikkan prioritas #${id}: ${error.message}`);
+  }
+  return (data as QueueItem) ?? null;
+}
+
 /**
  * Atomically claims the next queued item by transitioning status queued -> posting.
  */
-export async function claimNextQueuedItem(): Promise<QueueItem | null> {
+export async function claimNextQueuedItem(options?: { smartMix?: boolean }): Promise<QueueItem | null> {
   const supabase = getSupabase();
-  const items = await listQueuedItems(1);
-  if (items.length === 0) return null;
+  const smartMix = options?.smartMix ?? true;
+  const [items, lastPostedType] = await Promise.all([
+    listQueuedItems(20),
+    smartMix ? getLastPostedType() : Promise.resolve(null),
+  ]);
 
-  const target = items[0];
+  const target = selectNextQueueItem(items, lastPostedType, smartMix);
+  if (!target) return null;
+
   const { data, error } = await supabase
     .from('queue_items')
     .update({ status: 'posting' satisfies QueueStatus, last_error: null })

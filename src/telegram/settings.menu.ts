@@ -118,6 +118,7 @@ export function renderSettingsMenu(
       `• Posisi Link: <b>${settings.default_link_mode}</b>`,
       `• Gaya Caption: <b>${settings.default_caption_style}</b>`,
       `• Topic Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
+      `• Smart Mixing (Selang-Seling): <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b>`,
       `• Warna Aksen: <b>${escapeHtml(settings.accent_color)}</b>`,
       `• Label Non-Diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
       '',
@@ -130,6 +131,11 @@ export function renderSettingsMenu(
       .row()
       .text(`✍️ Caption: ${settings.default_caption_style}`, 'set:toggle:caption_style')
       .text(`🏷️ Tag: ${settings.default_use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, 'set:toggle:topic_tag')
+      .row()
+      .text(
+        `🔀 Smart Mix: ${settings.smart_queue_mixing !== false ? 'ON → OFF' : 'OFF → ON'}`,
+        'set:toggle:smart_mix',
+      )
       .row()
       .text(`🎨 Warna (${settings.accent_color})`, 'set:view:colors')
       .text('✏️ Label Non-Diskon', 'set:input:no_discount_badge')
@@ -257,7 +263,7 @@ export function renderSettingsMenu(
     '',
     `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
     `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
-    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
+    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b> | Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b>`,
     `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     '',
     'Pilih kategori pengaturan di bawah:',

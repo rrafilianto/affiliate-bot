@@ -2,12 +2,14 @@ import { Bot, InputFile, type Context } from 'grammy';
 import { getEnv } from '../config/env.js';
 import { getSettings, updateSettings } from '../db/settings.repo.js';
 import {
+  bumpQueueItemPriority,
   countQueuedItems,
   createQueueDraft,
   deleteQueueItem,
   enqueueDraft,
   findDuplicateShopeeUrl,
   getQueueItemById,
+  listFailedItems,
   listQueuedItems,
   updateQueueItem,
 } from '../db/queue.repo.js';
@@ -20,6 +22,7 @@ import {
   adaptCaptionForLinkMode,
   generateAffiliateCaptions,
   generateDiscussionPost,
+  generateSoftSellReply,
 } from '../services/ai.service.js';
 import { prepareProductImage } from '../services/image.service.js';
 import { renderBannerPng } from '../services/banner.service.js';
@@ -70,6 +73,7 @@ import {
   type SettingsView,
 } from './settings.menu.js';
 import {
+  extractShopeeUrl,
   formatRupiah,
   parsePriceInputLine,
   parseProductSubmissionText,
@@ -82,7 +86,7 @@ interface PendingSubmissionSession {
   expiresAt: number;
 }
 
-type DraftEditField = 'name' | 'price' | 'caption';
+type DraftEditField = 'name' | 'price' | 'caption' | 'softsell';
 
 type PendingInputState =
   | {
@@ -491,15 +495,16 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
   // /antrean
   bot.command('antrean', async (ctx) => {
-    const [settings, items, totalCount] = await Promise.all([
+    const [settings, items, totalCount, failedItems] = await Promise.all([
       getSettings(),
       listQueuedItems(20),
       countQueuedItems(),
+      listFailedItems(10),
     ]);
-    await ctx.reply(formatQueueListMessage(items, settings, totalCount), {
+    await ctx.reply(formatQueueListMessage(items, settings, totalCount, failedItems), {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
-      reply_markup: buildQueueKeyboard(items),
+      reply_markup: buildQueueKeyboard(items, failedItems),
     });
   });
 
@@ -730,6 +735,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             throw new Error('Nilai topic_tag harus on atau off');
           }
           await updateSettings({ default_use_topic_tag: v === 'on' || v === 'true' });
+          break;
+        }
+        case 'smart_mix': {
+          const v = value.toLowerCase();
+          if (!['on', 'off', 'true', 'false'].includes(v)) {
+            throw new Error('Nilai smart_mix harus on atau off');
+          }
+          await updateSettings({ smart_queue_mixing: v === 'on' || v === 'true' });
           break;
         }
         case 'accent_color':
@@ -1035,6 +1048,41 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             });
 
             await deleteStorageFiles([oldPath]);
+          } else if (activeInput.field === 'softsell') {
+            const existingReplies = (item.thread_replies ?? []).filter(
+              (r) => !item.shopee_url || !r.includes(item.shopee_url),
+            );
+
+            if (/^(?:hapus|delete|clear|off|none|-)$/i.test(text)) {
+              updated = await updateQueueItem(item.id, {
+                shopee_url: '',
+                thread_replies: existingReplies,
+              });
+            } else {
+              const shopeeUrl = extractShopeeUrl(text);
+              if (!shopeeUrl) {
+                await ctx.reply(
+                  '⚠️ Link Shopee belum terdeteksi. Kirim link Shopee (contoh <code>https://s.shopee.co.id/xxxx</code>) atau ketik <code>hapus</code>.',
+                  { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+                );
+                return;
+              }
+              const productHint = text
+                .replaceAll(shopeeUrl, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+              const softSellText = await generateSoftSellReply({
+                storyParts: [item.caption_threads, ...existingReplies],
+                productHint: productHint || undefined,
+                shopeeUrl,
+              });
+
+              updated = await updateQueueItem(item.id, {
+                shopee_url: shopeeUrl,
+                thread_replies: [...existingReplies, softSellText].slice(0, 6),
+              });
+            }
           } else {
             // field === 'caption' (works for both product caption & discussion text)
             if (item.post_type === 'discussion') {
@@ -1298,21 +1346,70 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
-      // 2. Interactive /antrean buttons (q:refresh, q:del:<id>, q:post:<id>)
+      // 1c. Quick action buttons on Morning Digest (sends new message so digest stays intact)
+      if (data === 'digest:trending' && chatId) {
+        await ctx.answerCallbackQuery({ text: '🔥 Mengambil tren Indonesia…' });
+        const wait = await ctx.api.sendMessage(
+          chatId,
+          '🔥 Sedang meriset produk trending Indonesia 7 hari terakhir (YouTube ID + Google Trends)…',
+        );
+        try {
+          const report = await fetchTrendingReport('');
+          await ctx.api.editMessageText(chatId, wait.message_id, formatTrendingHtml(report), {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildTrendingKeyboard('umum'),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.api
+            .editMessageText(
+              chatId,
+              wait.message_id,
+              `❌ Gagal mengambil data trending:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            )
+            .catch(() => {});
+        }
+        return;
+      }
+
+      if (data === 'digest:queue' && chatId) {
+        await ctx.answerCallbackQuery();
+        const [settings, items, totalCount, failedItems] = await Promise.all([
+          getSettings(),
+          listQueuedItems(20),
+          countQueuedItems(),
+          listFailedItems(10),
+        ]);
+        await ctx.api.sendMessage(
+          chatId,
+          formatQueueListMessage(items, settings, totalCount, failedItems),
+          {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildQueueKeyboard(items, failedItems),
+          },
+        );
+        return;
+      }
+
+      // 2. Interactive /antrean buttons (q:refresh, q:up:<id>, q:del:<id>, q:post:<id>, q:retry:<id>)
       if (data.startsWith('q:')) {
         const [, qAction, qIdStr] = data.split(':');
 
         const refreshQueueView = async () => {
-          const [settings, items, totalCount] = await Promise.all([
+          const [settings, items, totalCount, failedItems] = await Promise.all([
             getSettings(),
             listQueuedItems(20),
             countQueuedItems(),
+            listFailedItems(10),
           ]);
           await ctx
-            .editMessageText(formatQueueListMessage(items, settings, totalCount), {
+            .editMessageText(formatQueueListMessage(items, settings, totalCount, failedItems), {
               parse_mode: 'HTML',
               link_preview_options: { is_disabled: true },
-              reply_markup: buildQueueKeyboard(items),
+              reply_markup: buildQueueKeyboard(items, failedItems),
             })
             .catch(() => {});
         };
@@ -1326,6 +1423,17 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         const qId = Number(qIdStr);
         if (!Number.isInteger(qId) || qId <= 0) {
           await ctx.answerCallbackQuery({ text: 'ID antrean tidak valid.' });
+          return;
+        }
+
+        if (qAction === 'up') {
+          const bumped = await bumpQueueItemPriority(qId);
+          if (!bumped) {
+            await ctx.answerCallbackQuery({ text: `Item #${qId} tidak ditemukan di antrean.` });
+          } else {
+            await ctx.answerCallbackQuery({ text: `⬆️ #${qId} naik ke urutan teratas!` });
+          }
+          await refreshQueueView();
           return;
         }
 
@@ -1345,9 +1453,15 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           return;
         }
 
-        if (qAction === 'post') {
-          await ctx.answerCallbackQuery({ text: `🚀 Memposting #${qId}…` });
-          const res = await publishSpecificItem(qId, bot, 'Manual /antrean');
+        if (qAction === 'post' || qAction === 'retry') {
+          await ctx.answerCallbackQuery({
+            text: qAction === 'retry' ? `🔁 Mencoba ulang #${qId}…` : `🚀 Memposting #${qId}…`,
+          });
+          const res = await publishSpecificItem(
+            qId,
+            bot,
+            qAction === 'retry' ? 'Retry /antrean' : 'Manual /antrean',
+          );
           if (!res.item && res.errors.length > 0 && chatId) {
             await ctx.api.sendMessage(chatId, `ℹ️ ${res.errors[0].message}`);
           }
@@ -1423,6 +1537,12 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             const next = !cur.default_use_topic_tag;
             await updateSettings({ default_use_topic_tag: next });
             await ctx.answerCallbackQuery({ text: `🏷️ Topic Tag → ${next ? 'ON' : 'OFF'}` });
+          } else if (arg === 'smart_mix') {
+            const next = cur.smart_queue_mixing === false;
+            await updateSettings({ smart_queue_mixing: next });
+            await ctx.answerCallbackQuery({
+              text: `🔀 Smart Mixing → ${next ? 'ON (Selang-seling)' : 'OFF (FIFO)'}`,
+            });
           }
           await editMenuView('defaults');
           return;
@@ -1668,6 +1788,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           caption_threads: generated.threads,
           caption_x: generated.x,
           thread_replies: generated.replies ?? [],
+          shopee_url: '',
           topic_tag: generated.topicTag ?? item.topic_tag,
         });
         await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
@@ -1711,6 +1832,41 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           kind: 'draft_edit',
           draftId: item.id,
           field: 'caption',
+          previewChatId: chatId,
+          previewMessageId: messageId,
+          promptMessageId: sent.message_id,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        return;
+      }
+
+      if (action === 'dsoftsell') {
+        if (!chatId || !messageId) return;
+        await ctx.answerCallbackQuery();
+        const prev = pendingInputs.get(userId);
+        if (prev) {
+          await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+        }
+        const currentNote = item.shopee_url
+          ? `\nLink aktif saat ini: <code>${escapeHtml(item.shopee_url)}</code>\nKetik <code>hapus</code> jika ingin membuang soft-sell.`
+          : '';
+        const sent = await ctx.api.sendMessage(
+          chatId,
+          [
+            `🛍️ <b>Sisipkan Soft-Sell di Akhir Utas (#${item.id})</b>${currentNote}`,
+            '',
+            'Kirim link Shopee (boleh tambah 1 kalimat info produk di baris atasnya), AI akan buatkan reply penutup yang halus &amp; nyambung dengan cerita:',
+            '<pre>Kipas Portable Mini 39rb\nhttps://s.shopee.co.id/xxxx</pre>',
+          ].join('\n'),
+          {
+            parse_mode: 'HTML',
+            reply_markup: buildCancelInputKeyboard(),
+          },
+        );
+        pendingInputs.set(userId, {
+          kind: 'draft_edit',
+          draftId: item.id,
+          field: 'softsell',
           previewChatId: chatId,
           previewMessageId: messageId,
           promptMessageId: sent.message_id,

@@ -1,6 +1,11 @@
 import { getEnv } from '../config/env.js';
 import { getSettings } from '../db/settings.repo.js';
-import { countQueuedItems, listQueuedItems } from '../db/queue.repo.js';
+import {
+  countQueuedItems,
+  getLastPostedType,
+  listQueuedItems,
+  orderQueueWithSmartMix,
+} from '../db/queue.repo.js';
 import { getAllLogsSince, getRecentThreadsLogs, updateLogMetrics } from '../db/logs.repo.js';
 import { fetchThreadsPostInsights } from '../publishers/threads.publisher.js';
 import type { PostLog } from '../types/index.js';
@@ -14,6 +19,17 @@ export interface GroupStats {
   avgReplies: number;
 }
 
+export interface TopPostStat {
+  queueItemId: number;
+  title: string;
+  typeLabel: string;
+  postUrl: string | null;
+  views: number;
+  likes: number;
+  replies: number;
+  reposts: number;
+}
+
 export interface PerformanceReportData {
   days: number;
   totalSuccess: number;
@@ -21,10 +37,12 @@ export interface PerformanceReportData {
   syncedCount: number;
   syncErrors: string[];
   byPostType: GroupStats[];
+  byDiscussionMode: GroupStats[];
   byBannerStyle: GroupStats[];
   byLinkMode: GroupStats[];
   byCaptionStyle: GroupStats[];
   byTopicTag: GroupStats[];
+  topPosts: TopPostStat[];
   recentErrors: Array<{ queueItemId: number; platform: string; error: string }>;
 }
 
@@ -60,11 +78,110 @@ function aggregateBy<K extends string>(
 export async function buildMorningDigestHtml(): Promise<string> {
   const settings = await getSettings();
   const slotsNeeded = settings.post_times.length;
-  const [queued, totalQueued] = await Promise.all([
-    listQueuedItems(Math.max(slotsNeeded, 10)),
+  const smartMix = settings.smart_queue_mixing !== false;
+  const [queued, totalQueued, lastPostedType] = await Promise.all([
+    listQueuedItems(Math.max(slotsNeeded, 20)),
     countQueuedItems(),
+    smartMix ? getLastPostedType() : Promise.resolve(null),
   ]);
-  return formatDigestMessage(queued, settings, totalQueued);
+  const projected = orderQueueWithSmartMix(queued, lastPostedType, smartMix);
+  return formatDigestMessage(projected, settings, totalQueued);
+}
+
+function getLogTypeLabel(log: PostLog): string {
+  if ((log.post_type ?? 'product') === 'discussion') {
+    if (log.caption_style === 'to_the_point') return '📖 Utas Cerita';
+    if (log.caption_style === 'santai') return '🎯 Spill';
+    return '💬 Obrolan';
+  }
+  return `🛍️ Produk (${log.banner_style})`;
+}
+
+export function buildPerformanceReportData(
+  allLogs: PostLog[],
+  options: { days: number; syncedCount: number; syncErrors: string[] },
+): PerformanceReportData {
+  const successLogs = allLogs.filter((l) => l.status === 'success');
+  const failedLogs = allLogs.filter((l) => l.status === 'failed');
+  // Use Threads logs (or logs that have insights metrics) for A/B averages so X logs without views don't skew averages
+  const insightsLogs = successLogs.filter((l) => l.platform === 'threads');
+  const abSourceLogs = insightsLogs.length > 0 ? insightsLogs : successLogs;
+  const productAbLogs = abSourceLogs.filter((l) => (l.post_type ?? 'product') === 'product');
+  const discussionAbLogs = abSourceLogs.filter((l) => l.post_type === 'discussion');
+
+  const topPosts: TopPostStat[] = [...abSourceLogs]
+    .sort((a, b) => {
+      const viewsDiff = (b.metrics?.views ?? 0) - (a.metrics?.views ?? 0);
+      if (viewsDiff !== 0) return viewsDiff;
+      const engA = (a.metrics?.likes ?? 0) + (a.metrics?.replies ?? 0) * 2 + (a.metrics?.reposts ?? 0) * 2;
+      const engB = (b.metrics?.likes ?? 0) + (b.metrics?.replies ?? 0) * 2 + (b.metrics?.reposts ?? 0) * 2;
+      return engB - engA;
+    })
+    .slice(0, 3)
+    .map((l) => ({
+      queueItemId: l.queue_item_id,
+      title: l.queue_items?.product_name?.trim() || `Post #${l.queue_item_id}`,
+      typeLabel: getLogTypeLabel(l),
+      postUrl: l.post_url ?? null,
+      views: l.metrics?.views ?? 0,
+      likes: l.metrics?.likes ?? 0,
+      replies: l.metrics?.replies ?? 0,
+      reposts: l.metrics?.reposts ?? 0,
+    }));
+
+  return {
+    days: options.days,
+    totalSuccess: successLogs.length,
+    totalFailed: failedLogs.length,
+    syncedCount: options.syncedCount,
+    syncErrors: options.syncErrors.slice(0, 3),
+    byPostType: aggregateBy(
+      abSourceLogs,
+      (l) => l.post_type ?? 'product',
+      (k) => (k === 'discussion' ? '💬 Post Diskusi (Teks)' : '🛍️ Post Produk Affiliate'),
+    ),
+    byDiscussionMode: aggregateBy(
+      discussionAbLogs,
+      (l) => l.caption_style,
+      (k) =>
+        k === 'to_the_point'
+          ? '📖 Utas Cerita'
+          : k === 'santai'
+            ? '🎯 Spill Rekomendasi'
+            : '💬 Obrolan Organik',
+    ),
+    byBannerStyle: aggregateBy(
+      productAbLogs,
+      (l) => l.banner_style,
+      (k) =>
+        k === 'P'
+          ? 'Gaya P (Polos)'
+          : k === 'B'
+            ? 'Gaya B (Minimalis)'
+            : 'Gaya A (Kartu Promo)',
+    ),
+    byLinkMode: aggregateBy(
+      productAbLogs,
+      (l) => l.link_mode,
+      (k) => (k === 'reply' ? 'Link di Reply' : 'Link di Caption'),
+    ),
+    byCaptionStyle: aggregateBy(
+      productAbLogs,
+      (l) => l.caption_style,
+      (k) => k,
+    ),
+    byTopicTag: aggregateBy(
+      abSourceLogs,
+      (l) => (l.use_topic_tag ? 'on' : 'off'),
+      (k) => (k === 'on' ? 'Topic Tag ON' : 'Topic Tag OFF'),
+    ),
+    topPosts,
+    recentErrors: failedLogs.slice(0, 5).map((l) => ({
+      queueItemId: l.queue_item_id,
+      platform: l.platform,
+      error: escapeHtml((l.error_message ?? 'unknown error').slice(0, 120)),
+    })),
+  };
 }
 
 export async function syncInsightsAndBuildReportHtml(days = 7): Promise<string> {
@@ -93,55 +210,6 @@ export async function syncInsightsAndBuildReportHtml(days = 7): Promise<string> 
   }
 
   const allLogs = await getAllLogsSince(days);
-  const successLogs = allLogs.filter((l) => l.status === 'success');
-  const failedLogs = allLogs.filter((l) => l.status === 'failed');
-  // Use Threads logs (or logs that have insights metrics) for A/B averages so X logs without views don't skew averages
-  const insightsLogs = successLogs.filter((l) => l.platform === 'threads');
-  const abSourceLogs = insightsLogs.length > 0 ? insightsLogs : successLogs;
-  const productAbLogs = abSourceLogs.filter((l) => (l.post_type ?? 'product') === 'product');
-
-  const report: PerformanceReportData = {
-    days,
-    totalSuccess: successLogs.length,
-    totalFailed: failedLogs.length,
-    syncedCount,
-    syncErrors: syncErrors.slice(0, 3),
-    byPostType: aggregateBy(
-      abSourceLogs,
-      (l) => l.post_type ?? 'product',
-      (k) => (k === 'discussion' ? '💬 Post Diskusi (Teks)' : '🛍️ Post Produk Affiliate'),
-    ),
-    byBannerStyle: aggregateBy(
-      productAbLogs,
-      (l) => l.banner_style,
-      (k) =>
-        k === 'P'
-          ? 'Gaya P (Polos)'
-          : k === 'B'
-            ? 'Gaya B (Minimalis)'
-            : 'Gaya A (Kartu Promo)',
-    ),
-    byLinkMode: aggregateBy(
-      productAbLogs,
-      (l) => l.link_mode,
-      (k) => (k === 'reply' ? 'Link di Reply' : 'Link di Caption'),
-    ),
-    byCaptionStyle: aggregateBy(
-      productAbLogs,
-      (l) => l.caption_style,
-      (k) => k,
-    ),
-    byTopicTag: aggregateBy(
-      abSourceLogs,
-      (l) => (l.use_topic_tag ? 'on' : 'off'),
-      (k) => (k === 'on' ? 'Topic Tag ON' : 'Topic Tag OFF'),
-    ),
-    recentErrors: failedLogs.slice(0, 5).map((l) => ({
-      queueItemId: l.queue_item_id,
-      platform: l.platform,
-      error: escapeHtml((l.error_message ?? 'unknown error').slice(0, 120)),
-    })),
-  };
-
+  const report = buildPerformanceReportData(allLogs, { days, syncedCount, syncErrors });
   return formatPerformanceReport(report);
 }

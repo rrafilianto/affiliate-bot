@@ -2,6 +2,7 @@ import { getEnv } from '../config/env.js';
 import { getAppToken, upsertAppToken } from '../db/tokens.repo.js';
 import { pickRandomReplyText } from '../db/settings.repo.js';
 import { sanitizeThreadsTopicTag } from '../services/ai.service.js';
+import { withTransientRetry } from '../utils/retry.js';
 import type { BotSettings, PostMetrics, PublishResult, QueueItem } from '../types/index.js';
 import type { SocialPublisher } from './publisher.interface.js';
 
@@ -340,54 +341,78 @@ export class ThreadsPublisher implements SocialPublisher {
     // 4. Replies:
     //    - If discussion story thread (thread_replies), chain replies sequentially (Post 1 -> Reply 2 -> Reply 3 -> ...)
     //    - Else if product post with link_mode === 'reply', post Shopee affiliate link as first reply
+    //    Important: Once main postId is published, NEVER throw on reply failure (prevents duplicate repost on retry).
     let replyId: string | null = null;
+    let publishedReplyCount = 0;
+    let partialWarning: string | null = null;
+    let remainingReplies: string[] = [];
+
+    const publishSingleReply = async (replyText: string, parentId: string): Promise<string> => {
+      return withTransientRetry(
+        async () => {
+          const replyParams = new URLSearchParams({
+            media_type: 'TEXT',
+            text: replyText,
+            reply_to_id: parentId,
+            access_token: accessToken,
+          });
+          const replyContainer = await threadsFetch<{ id: string }>(
+            `${THREADS_API_BASE}/${userId}/threads`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: replyParams.toString(),
+            },
+          );
+          await waitForContainerReady(replyContainer.id, accessToken);
+          return publishContainer(userId, replyContainer.id, accessToken);
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 4000,
+          onRetry: (err, attempt, delayMs) => {
+            console.warn(
+              `[threads:reply] Retry ${attempt}/2 dalam ${delayMs}ms: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          },
+        },
+      );
+    };
+
     const storyReplies = isDiscussion
       ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
       : [];
 
     if (storyReplies.length > 0) {
       let parentId = postId;
-      for (const partText of storyReplies) {
+      for (let i = 0; i < storyReplies.length; i++) {
+        const partText = storyReplies[i].slice(0, 495);
         await sleep(3000);
-        const replyParams = new URLSearchParams({
-          media_type: 'TEXT',
-          text: partText.slice(0, 495),
-          reply_to_id: parentId,
-          access_token: accessToken,
-        });
-        const replyContainer = await threadsFetch<{ id: string }>(
-          `${THREADS_API_BASE}/${userId}/threads`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: replyParams.toString(),
-          },
-        );
-        await waitForContainerReady(replyContainer.id, accessToken);
-        parentId = await publishContainer(userId, replyContainer.id, accessToken);
-        replyId = parentId;
+        try {
+          parentId = await publishSingleReply(partText, parentId);
+          replyId = parentId;
+          publishedReplyCount += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const totalParts = 1 + storyReplies.length;
+          partialWarning = `Utas terbit ${1 + publishedReplyCount}/${totalParts} bagian. Reply ${i + 1} gagal: ${msg}`;
+          remainingReplies = storyReplies.slice(i);
+          console.error(`[threads:story] ${partialWarning}`);
+          break;
+        }
       }
     } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       await sleep(2500);
       const replyText = pickRandomReplyText(settings, item.shopee_url);
-      const replyParams = new URLSearchParams({
-        media_type: 'TEXT',
-        text: replyText,
-        reply_to_id: postId,
-        access_token: accessToken,
-      });
-
-      const replyContainer = await threadsFetch<{ id: string }>(
-        `${THREADS_API_BASE}/${userId}/threads`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: replyParams.toString(),
-        },
-      );
-
-      await waitForContainerReady(replyContainer.id, accessToken);
-      replyId = await publishContainer(userId, replyContainer.id, accessToken);
+      try {
+        replyId = await publishSingleReply(replyText, postId);
+        publishedReplyCount = 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        partialWarning = `Post utama sudah terbit, tapi reply link Shopee gagal: ${msg}`;
+        remainingReplies = [replyText];
+        console.error(`[threads:reply-link] ${partialWarning}`);
+      }
     }
 
     return {
@@ -395,6 +420,9 @@ export class ThreadsPublisher implements SocialPublisher {
       postId,
       replyId,
       postUrl,
+      publishedReplyCount,
+      partialWarning,
+      remainingReplies,
     };
   }
 }
