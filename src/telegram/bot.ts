@@ -31,6 +31,13 @@ import {
   runDiagnostics,
   type DiagnosticScope,
 } from '../services/diagnostics.service.js';
+import {
+  buildTrendingContextSnippet,
+  buildTrendingKeyboard,
+  fetchTrendingReport,
+  formatTrendingHtml,
+  TRENDING_NICHES,
+} from '../services/trending.service.js';
 import type { BannerStyle, CaptionStyle, LinkMode, QueueItem } from '../types/index.js';
 import {
   buildDiscussionKeyboard,
@@ -332,19 +339,65 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await ctx.reply(formatTemplateMessage(), { parse_mode: 'HTML' });
   });
 
-  // /diskusi [topik opsional] — organic text-only discussion post generator
+  // /trending [niche opsional] — free trending research via YouTube Data API v3 + Google Trends ID RSS
+  bot.command('trending', async (ctx) => {
+    const rawNiche = ctx.match.trim();
+    const matchedPreset = TRENDING_NICHES.find(
+      (n) => n.key === rawNiche.toLowerCase(),
+    );
+    const activeKey = rawNiche ? (matchedPreset?.key ?? rawNiche.toLowerCase()) : 'umum';
+
+    const wait = await ctx.reply(
+      rawNiche
+        ? `🔥 Sedang meriset produk trending niche <b>${escapeHtml(rawNiche)}</b> (YouTube ID + Google Trends)…`
+        : '🔥 Sedang meriset produk trending Indonesia 7 hari terakhir (YouTube ID + Google Trends)…',
+      { parse_mode: 'HTML' },
+    );
+
+    try {
+      const report = await fetchTrendingReport(rawNiche);
+      await ctx.api.editMessageText(ctx.chat.id, wait.message_id, formatTrendingHtml(report), {
+        parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
+        reply_markup: buildTrendingKeyboard(activeKey),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await ctx.api.editMessageText(
+        ctx.chat.id,
+        wait.message_id,
+        `❌ Gagal mengambil data trending:\n<code>${escapeHtml(msg)}</code>`,
+        { parse_mode: 'HTML' },
+      );
+    }
+  });
+
+  // /diskusi [topik opsional] — organic text-only discussion post anchored to current trends
   bot.command('diskusi', async (ctx) => {
     const topic = ctx.match.trim();
     const wait = await ctx.reply(
       topic
-        ? `💬 Sedang membuat ide post diskusi tentang <b>${escapeHtml(topic)}</b>…`
-        : '💬 Sedang membuat ide post diskusi organik untuk Threads…',
+        ? `💬 Sedang meriset tren & membuat ide post diskusi tentang <b>${escapeHtml(topic)}</b>…`
+        : '💬 Sedang membaca tren minggu ini & membuat ide post diskusi organik untuk Threads…',
       { parse_mode: 'HTML' },
     );
 
     try {
       const settings = await getSettings();
-      const generated = await generateDiscussionPost({ topic: topic || undefined, settings });
+      let trendingContext: string | undefined;
+      try {
+        const trendReport = await fetchTrendingReport(topic);
+        const snippet = buildTrendingContextSnippet(trendReport);
+        if (snippet) trendingContext = snippet;
+      } catch (trendErr) {
+        console.warn('[diskusi] Gagal ambil konteks tren, fallback ke mode umum:', trendErr);
+      }
+
+      const generated = await generateDiscussionPost({
+        topic: topic || undefined,
+        trendingContext,
+        settings,
+      });
 
       const draft = await createQueueDraft({
         telegram_user_id: ctx.from!.id,
@@ -353,7 +406,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         shopee_url: '',
         product_name: topic
           ? `Diskusi: ${topic.slice(0, 60)}`
-          : `Diskusi: ${generated.topicTag ?? 'Belanja Hemat'}`,
+          : `Diskusi Tren: ${generated.topicTag ?? 'Belanja Hemat'}`,
         original_price: null,
         promo_price: null,
         discount_percent: null,
@@ -1073,6 +1126,95 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
+      // 1b. Interactive /trending buttons (trend:<niche>, trend:refresh:<niche>, trend:discuss:<niche>)
+      if (data.startsWith('trend:')) {
+        const parts = data.split(':');
+
+        if (parts[1] === 'discuss' && chatId) {
+          const nicheKey = parts[2] ?? 'umum';
+          const topicArg = nicheKey === 'umum' ? '' : nicheKey;
+          await ctx.answerCallbackQuery({ text: '💬 Membuat post diskusi dari tren ini…' });
+
+          const wait = await ctx.api.sendMessage(
+            chatId,
+            '💬 Sedang menyusun post diskusi organik berdasarkan tren di atas…',
+          );
+          try {
+            const [settings, trendReport] = await Promise.all([
+              getSettings(),
+              fetchTrendingReport(topicArg),
+            ]);
+            const trendingContext = buildTrendingContextSnippet(trendReport);
+            const generated = await generateDiscussionPost({
+              topic: topicArg ? trendReport.niche : undefined,
+              trendingContext: trendingContext || undefined,
+              settings,
+            });
+
+            const draft = await createQueueDraft({
+              telegram_user_id: userId,
+              telegram_chat_id: chatId,
+              post_type: 'discussion',
+              shopee_url: '',
+              product_name: `Diskusi Tren: ${topicArg ? trendReport.niche : (generated.topicTag ?? 'Belanja Hemat')}`,
+              original_price: null,
+              promo_price: null,
+              discount_percent: null,
+              category: topicArg || null,
+              topic_tag: generated.topicTag,
+              source_image_path: '',
+              banner_image_path: '',
+              banner_public_url: '',
+              extra_image_paths: [],
+              extra_image_public_urls: [],
+              caption_threads: generated.threads,
+              caption_x: generated.x,
+              banner_style: 'P',
+              link_mode: 'caption',
+              caption_style: 'variatif',
+              use_topic_tag: settings.default_use_topic_tag,
+            });
+
+            await ctx.api.editMessageText(chatId, wait.message_id, buildDiscussionPreviewHtml(draft), {
+              parse_mode: 'HTML',
+              reply_markup: buildDiscussionKeyboard(draft),
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await ctx.api
+              .editMessageText(
+                chatId,
+                wait.message_id,
+                `❌ Gagal membuat post diskusi:\n<code>${escapeHtml(msg)}</code>`,
+                { parse_mode: 'HTML' },
+              )
+              .catch(() => {});
+          }
+          return;
+        }
+
+        const forceRefresh = parts[1] === 'refresh';
+        const nicheKey = forceRefresh ? (parts[2] ?? 'umum') : (parts[1] ?? 'umum');
+
+        await ctx.answerCallbackQuery({
+          text: forceRefresh
+            ? `🔄 Memuat ulang tren (${nicheKey})…`
+            : `🔥 Mengambil tren ${nicheKey}…`,
+        });
+
+        const report = await fetchTrendingReport(nicheKey === 'umum' ? '' : nicheKey, {
+          forceRefresh,
+        });
+        await ctx
+          .editMessageText(formatTrendingHtml(report), {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildTrendingKeyboard(nicheKey),
+          })
+          .catch(() => {});
+        return;
+      }
+
       // 2. Interactive /antrean buttons (q:refresh, q:del:<id>, q:post:<id>)
       if (data.startsWith('q:')) {
         const [, qAction, qIdStr] = data.split(':');
@@ -1408,10 +1550,19 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       }
 
       if (action === 'dregen') {
-        await ctx.answerCallbackQuery({ text: '🔄 Membuat ide diskusi baru…' });
+        await ctx.answerCallbackQuery({ text: '🔄 Membuat ide diskusi baru dari tren…' });
         const settings = await getSettings();
+        let trendingContext: string | undefined;
+        try {
+          const trendReport = await fetchTrendingReport(item.category ?? '');
+          const snippet = buildTrendingContextSnippet(trendReport);
+          if (snippet) trendingContext = snippet;
+        } catch {
+          // Non-fatal fallback
+        }
         const generated = await generateDiscussionPost({
           topic: item.category ?? undefined,
+          trendingContext,
           settings,
         });
         const updated = await updateQueueItem(id, {

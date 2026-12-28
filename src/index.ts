@@ -29,6 +29,7 @@ async function main(): Promise<void> {
     .setMyCommands([
       { command: 'help', description: 'Panduan penggunaan & daftar perintah' },
       { command: 'format', description: 'Salin template format kirim produk' },
+      { command: 'trending', description: 'Riset produk viral (YouTube & Google Trends)' },
       { command: 'diskusi', description: 'Generate post diskusi organik (non-jualan)' },
       { command: 'antrean', description: 'Lihat daftar antrean aktif' },
       { command: 'postnow', description: 'Posting 1 item teratas sekarang' },

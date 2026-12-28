@@ -321,6 +321,7 @@ export async function generateAffiliateCaptions(
 
 export interface GenerateDiscussionInput {
   topic?: string;
+  trendingContext?: string;
   settings: BotSettings;
 }
 
@@ -329,7 +330,7 @@ const DEFAULT_DISCUSSION_PROMPT =
 
 /**
  * Generates an organic, non-promotional text-only discussion post for Threads & X
- * designed to drive replies and organic reach.
+ * designed to drive replies and organic reach (optionally anchored to current Indonesian trends).
  */
 export async function generateDiscussionPost(
   input: GenerateDiscussionInput,
@@ -339,6 +340,7 @@ export async function generateDiscussionPost(
 
   const instruction = input.settings.caption_prompts?.diskusi?.trim() || DEFAULT_DISCUSSION_PROMPT;
   const topicText = input.topic?.trim();
+  const trendText = input.trendingContext?.trim();
 
   const systemPrompt = [
     'Kamu adalah kreator konten organik di Threads dan X (Twitter) berbahasa Indonesia dengan tema belanja hemat & kebutuhan sehari-hari.',
@@ -346,23 +348,34 @@ export async function generateDiscussionPost(
     '',
     'Aturan wajib:',
     '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
+    '- Jika diberikan konteks tren saat ini, pilih SATU produk/fenomena paling menarik & relatable dari tren tersebut untuk dijadikan bahan obrolan/pertanyaan jujur (misalnya menanyakan pengalaman orang yang sudah pernah coba, apakah worth it, atau minta rekomendasi alternatif lebih hemat).',
     '- Teks Threads: 1-3 kalimat pendek, maksimal 280 karakter, terasa seperti orang asli sedang ngobrol (maksimal 1-2 emoji natural).',
     '- Teks X: versi ringkas maksimal 240 karakter.',
-    '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Belanja Hemat", "Tips Rumah Tangga", "Rekomendasi Barang").',
+    '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Belanja Hemat", "Tips Rumah Tangga", "Skincare Lokal").',
     '- Kembalikan HANYA JSON valid dengan format:',
     '{ "threads": "...", "x": "...", "topic_tag": "..." }',
   ].join('\n');
 
-  const userPrompt = topicText
-    ? `Buatkan 1 post diskusi ringan tentang topik: "${topicText}".`
-    : 'Buatkan 1 post diskusi ringan yang segar & relatable (pilih topik umum seputar belanja hemat, rumah tangga, gadget, atau kebiasaan belanja online).';
+  const userParts: string[] = [
+    topicText
+      ? `Buatkan 1 post diskusi ringan tentang topik/niche: "${topicText}".`
+      : 'Buatkan 1 post diskusi ringan yang segar, kontekstual, & relatable untuk pengguna Threads Indonesia.',
+  ];
+
+  if (trendText) {
+    userParts.push(
+      '',
+      '=== Konteks Tren Minggu Ini di Indonesia (gunakan 1 hal paling relatable sebagai pemicu obrolan) ===',
+      trendText,
+    );
+  }
 
   const response = await client.chat.completions.create({
     model: env.NINEROUTER_CAPTION_MODEL,
     temperature: 0.95,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
+      { role: 'user', content: userParts.join('\n') },
     ],
   });
 

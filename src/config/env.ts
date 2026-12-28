@@ -56,6 +56,9 @@ const envSchema = z.object({
   X_API_SECRET: z.string().optional().default(''),
   X_ACCESS_TOKEN: z.string().optional().default(''),
   X_ACCESS_SECRET: z.string().optional().default(''),
+
+  // YouTube Data API v3 (optional, free tier for /trending)
+  YOUTUBE_API_KEY: z.string().optional().default(''),
 }).superRefine((data, ctx) => {
   const effectiveKey = (data.SUPABASE_SECRET_KEY || data.SUPABASE_SERVICE_ROLE_KEY).trim();
   if (effectiveKey.length < 20) {

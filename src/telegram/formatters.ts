@@ -163,6 +163,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '<b>🛠 Daftar Perintah:</b>',
     '• /help — Tampilkan panduan ini',
     '• /format — Template format pengiriman produk siap copy',
+    '• /trending — Riset produk viral 7 hari terakhir via YouTube ID & Google Trends (bisa <code>/trending niche</code>)',
     '• /diskusi — Generate post obrolan/pertanyaan organik (bisa <code>/diskusi topik</code>)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
