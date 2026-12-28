@@ -450,6 +450,105 @@ export function formatTrendingHtml(report: TrendingReport): string {
   return lines.join('\n');
 }
 
+export interface TrendingFocusItem {
+  name: string;
+  category: string;
+  detail: string;
+  promptLine: string;
+  index: number;
+  total: number;
+}
+
+const FALLBACK_DIVERSE_CATEGORIES = [
+  'Peralatan Dapur & Masak Praktis di bawah 100rb',
+  'Organizer & Perlengkapan Kamar/Rumah Hemat Ruang',
+  'Gadget & Aksesoris HP Harian (charger, kabel, stand, TWS)',
+  'Skincare, Sunscreen & Bodycare Lokal Ramah Kantong',
+  'Perlengkapan Kebersihan Rumah & Laundry Praktis',
+  'Botol Minum, Tumbler & Kotak Bekal Anti Bocor',
+  'Fashion Harian, Tas Kerja & Sandal Nyaman Murah',
+  'Lampu Tidur, Kipas Portable & Elektronik Mini Hemat Listrik',
+];
+
+/**
+ * Picks a specific trending product/angle by rotating through the trending report using `cursor`.
+ * Once all trending candidates in the cached report have been visited (cursor >= total),
+ * returns a fresh rotating category/angle for general mode so repeated clicks never get stuck on product #1.
+ */
+export function pickTrendingFocus(
+  report: TrendingReport,
+  cursor: number,
+  options?: { allowFallbackCategories?: boolean },
+): TrendingFocusItem | null {
+  const candidates: Array<{ name: string; category: string; detail: string }> = [];
+
+  for (const p of report.products) {
+    if (p.name.trim()) {
+      candidates.push({
+        name: p.name.trim(),
+        category: p.category || report.niche,
+        detail: p.whyTrending || 'Sedang banyak direview minggu ini',
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    for (const v of report.youtubeVideos.slice(0, 6)) {
+      if (v.title.trim()) {
+        candidates.push({
+          name: v.title.trim().slice(0, 70),
+          category: report.niche,
+          detail: `Video populer oleh ${v.channelTitle} (${formatCompactViews(v.viewCount)} views)`,
+        });
+      }
+    }
+  }
+
+  for (const angle of report.trendAngles.slice(0, 2)) {
+    if (angle.trim()) {
+      candidates.push({
+        name: angle.trim().slice(0, 60),
+        category: report.niche,
+        detail: 'Tren pencarian Google Indonesia hari ini',
+      });
+    }
+  }
+
+  const safeCursor = Math.max(0, Math.floor(cursor));
+
+  // If user cycled past all cached trending items on general niche, rotate through diverse daily categories
+  if (
+    options?.allowFallbackCategories &&
+    (candidates.length === 0 || safeCursor >= candidates.length)
+  ) {
+    const fallbackIdx =
+      (safeCursor - candidates.length + FALLBACK_DIVERSE_CATEGORIES.length) %
+      FALLBACK_DIVERSE_CATEGORIES.length;
+    const cat = FALLBACK_DIVERSE_CATEGORIES[fallbackIdx];
+    return {
+      name: cat.split('(')[0].trim(),
+      category: 'Umum',
+      detail: 'Kategori kebutuhan harian populer di Shopee Indonesia',
+      promptLine: `${cat} — pilih 1 contoh barang spesifik yang sangat relatable & sering dicari orang Indonesia`,
+      index: safeCursor,
+      total: candidates.length + FALLBACK_DIVERSE_CATEGORIES.length,
+    };
+  }
+
+  if (candidates.length === 0) return null;
+
+  const idx = safeCursor % candidates.length;
+  const picked = candidates[idx];
+  return {
+    name: picked.name,
+    category: picked.category,
+    detail: picked.detail,
+    promptLine: `${picked.name} (${picked.category}) — ${picked.detail}`,
+    index: idx,
+    total: candidates.length,
+  };
+}
+
 export function buildTrendingContextSnippet(report: TrendingReport): string {
   const parts: string[] = [];
 

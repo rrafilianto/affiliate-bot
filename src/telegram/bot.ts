@@ -39,6 +39,7 @@ import {
   buildTrendingKeyboard,
   fetchTrendingReport,
   formatTrendingHtml,
+  pickTrendingFocus,
   TRENDING_NICHES,
 } from '../services/trending.service.js';
 import type {
@@ -119,6 +120,36 @@ interface MediaGroupBuffer {
 const pendingSubmissions = new Map<number, PendingSubmissionSession>();
 const pendingInputs = new Map<number, PendingInputState>();
 const mediaGroups = new Map<string, MediaGroupBuffer>();
+// Tracks rotating trending-product cursor per (chatId:niche) and previously shown ideas per draftId
+const discussionTrendCursors = new Map<string, number>();
+const draftSeenIdeas = new Map<number, string[]>();
+
+function nextDiscussionCursor(chatId: number, nicheTopic: string): number {
+  const key = `${chatId}:${nicheTopic.trim().toLowerCase() || 'umum'}`;
+  const current = discussionTrendCursors.get(key) ?? -1;
+  const next = current + 1;
+  discussionTrendCursors.set(key, next);
+  return next;
+}
+
+function recordDraftSeenIdea(draftId: number, summary: string): string[] {
+  const clean = summary.replace(/\s+/g, ' ').trim();
+  const prev = draftSeenIdeas.get(draftId) ?? [];
+  const next = clean ? [...prev, clean].slice(-6) : prev;
+  draftSeenIdeas.set(draftId, next);
+  return next;
+}
+
+function formatDiscussionDraftTitle(
+  mode: DiscussionMode,
+  topic: string,
+  focusName?: string | null,
+  topicTag?: string | null,
+): string {
+  const prefix = mode === 'cerita' ? 'Cerita' : mode === 'spill' ? 'Spill' : 'Diskusi';
+  const subject = focusName?.trim() || topic.trim() || topicTag?.trim() || 'Belanja Hemat';
+  return `${prefix}: ${subject.slice(0, 60)}`;
+}
 
 async function downloadTelegramFile(bot: Bot, fileId: string): Promise<Buffer> {
   const env = getEnv();
@@ -418,10 +449,21 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     try {
       const settings = await getSettings();
       let trendingContext: string | undefined;
+      let focusProductLine: string | undefined;
+      let focusProductName: string | undefined;
       try {
         const trendReport = await fetchTrendingReport(topic);
-        const snippet = buildTrendingContextSnippet(trendReport);
-        if (snippet) trendingContext = snippet;
+        const cursor = nextDiscussionCursor(ctx.chat.id, topic);
+        const focus = pickTrendingFocus(trendReport, cursor, {
+          allowFallbackCategories: !topic,
+        });
+        if (focus) {
+          focusProductLine = focus.promptLine;
+          focusProductName = focus.name;
+        } else {
+          const snippet = buildTrendingContextSnippet(trendReport);
+          if (snippet) trendingContext = snippet;
+        }
       } catch (trendErr) {
         console.warn('[diskusi] Gagal ambil konteks tren, fallback ke mode umum:', trendErr);
       }
@@ -430,18 +472,16 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         topic: topic || undefined,
         mode,
         trendingContext,
+        focusProduct: focusProductLine,
         settings,
       });
 
-      const prefix = mode === 'cerita' ? 'Cerita' : mode === 'spill' ? 'Spill' : 'Diskusi';
       const draft = await createQueueDraft({
         telegram_user_id: ctx.from!.id,
         telegram_chat_id: ctx.chat.id,
         post_type: 'discussion',
         shopee_url: '',
-        product_name: topic
-          ? `${prefix}: ${topic.slice(0, 60)}`
-          : `${prefix} Tren: ${generated.topicTag ?? 'Belanja Hemat'}`,
+        product_name: formatDiscussionDraftTitle(mode, topic, focusProductName, generated.topicTag),
         original_price: null,
         promo_price: null,
         discount_percent: null,
@@ -460,6 +500,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         caption_style: discussionModeToCaptionStyle(mode),
         use_topic_tag: settings.default_use_topic_tag,
       });
+      recordDraftSeenIdea(draft.id, `${focusProductName ?? draft.product_name} — ${draft.caption_threads}`);
 
       await ctx.api.editMessageText(
         ctx.chat.id,
@@ -1271,22 +1312,30 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               getSettings(),
               fetchTrendingReport(topicArg),
             ]);
-            const trendingContext = buildTrendingContextSnippet(trendReport);
+            const cursor = nextDiscussionCursor(chatId, topicArg);
+            const focus = pickTrendingFocus(trendReport, cursor, {
+              allowFallbackCategories: !topicArg,
+            });
+            const trendingContext = focus ? undefined : buildTrendingContextSnippet(trendReport);
             const generated = await generateDiscussionPost({
               topic: topicArg ? trendReport.niche : undefined,
               mode,
               trendingContext: trendingContext || undefined,
+              focusProduct: focus?.promptLine,
               settings,
             });
 
-            const prefix =
-              mode === 'cerita' ? 'Cerita Tren' : mode === 'spill' ? 'Spill Tren' : 'Diskusi Tren';
             const draft = await createQueueDraft({
               telegram_user_id: userId,
               telegram_chat_id: chatId,
               post_type: 'discussion',
               shopee_url: '',
-              product_name: `${prefix}: ${topicArg ? trendReport.niche : (generated.topicTag ?? 'Belanja Hemat')}`,
+              product_name: formatDiscussionDraftTitle(
+                mode,
+                topicArg ? trendReport.niche : '',
+                focus?.name,
+                generated.topicTag,
+              ),
               original_price: null,
               promo_price: null,
               discount_percent: null,
@@ -1305,6 +1354,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               caption_style: discussionModeToCaptionStyle(mode),
               use_topic_tag: settings.default_use_topic_tag,
             });
+            recordDraftSeenIdea(draft.id, `${focus?.name ?? draft.product_name} — ${draft.caption_threads}`);
 
             await ctx.api.editMessageText(chatId, wait.message_id, buildDiscussionPreviewHtml(draft), {
               parse_mode: 'HTML',
@@ -1693,6 +1743,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await ctx.answerCallbackQuery({ text: `Draft #${id} sudah diproses sebelumnya.` });
           return;
         }
+        draftSeenIdeas.delete(id);
         await ctx.answerCallbackQuery({ text: `✅ #${id} masuk antrean!` });
         if (updated.post_type === 'discussion') {
           const partsCount = 1 + (updated.thread_replies?.length ?? 0);
@@ -1718,6 +1769,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await ctx.answerCallbackQuery({ text: `Draft #${id} sudah diproses sebelumnya.` });
           return;
         }
+        draftSeenIdeas.delete(id);
         await ctx.answerCallbackQuery({ text: `🚀 Memposting #${id} sekarang…` });
         if (queued.post_type === 'discussion') {
           await ctx.editMessageText(`🚀 <b>Sedang diposting sekarang (#${id})…</b>`, {
@@ -1735,6 +1787,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
       if (action === 'cancel') {
         await deleteQueueItem(id);
+        draftSeenIdeas.delete(id);
         await deleteStorageFiles([
           item.source_image_path,
           item.banner_image_path,
@@ -1762,28 +1815,56 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         await ctx.answerCallbackQuery({
           text:
             targetMode === 'cerita'
-              ? '📖 Menyusun utas cerita 4 bagian…'
+              ? '📖 Ganti produk & susun utas cerita 4 bagian…'
               : targetMode === 'spill'
-                ? '🎯 Membuat post mode Spill Rekomendasi…'
-                : '💬 Membuat ide diskusi organik baru…',
+                ? '🎯 Ganti produk & buat mode Spill Rekomendasi…'
+                : '💬 Ganti produk & buat ide diskusi baru…',
         });
 
         const settings = await getSettings();
+        const nicheTopic = item.category ?? '';
+        const avoidPrevious = recordDraftSeenIdea(
+          id,
+          `${item.product_name} — ${item.caption_threads}`,
+        );
+
         let trendingContext: string | undefined;
+        let focusProductLine: string | undefined;
+        let focusProductName: string | undefined;
         try {
-          const trendReport = await fetchTrendingReport(item.category ?? '');
-          const snippet = buildTrendingContextSnippet(trendReport);
-          if (snippet) trendingContext = snippet;
+          const trendReport = await fetchTrendingReport(nicheTopic);
+          const cursor = nextDiscussionCursor(chatId ?? item.telegram_chat_id, nicheTopic);
+          const focus = pickTrendingFocus(trendReport, cursor, {
+            allowFallbackCategories: !nicheTopic,
+          });
+          if (focus) {
+            focusProductLine = focus.promptLine;
+            focusProductName = focus.name;
+          } else {
+            const snippet = buildTrendingContextSnippet(trendReport);
+            if (snippet) trendingContext = snippet;
+          }
         } catch {
           // Non-fatal fallback
         }
+
         const generated = await generateDiscussionPost({
-          topic: item.category ?? undefined,
+          topic: nicheTopic || undefined,
           mode: targetMode,
           trendingContext,
+          focusProduct: focusProductLine,
+          avoidPrevious,
           settings,
         });
+
+        const nextTitle = formatDiscussionDraftTitle(
+          targetMode,
+          nicheTopic,
+          focusProductName,
+          generated.topicTag,
+        );
         const updated = await updateQueueItem(id, {
+          product_name: nextTitle,
           caption_style: discussionModeToCaptionStyle(targetMode),
           caption_threads: generated.threads,
           caption_x: generated.x,
@@ -1791,6 +1872,8 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           shopee_url: '',
           topic_tag: generated.topicTag ?? item.topic_tag,
         });
+        recordDraftSeenIdea(id, `${focusProductName ?? nextTitle} — ${updated.caption_threads}`);
+
         await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
           parse_mode: 'HTML',
           reply_markup: buildDiscussionKeyboard(updated),

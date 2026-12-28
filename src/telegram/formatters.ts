@@ -156,7 +156,7 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
     .text('✅ Masuk Antrean', `approve:${item.id}`)
     .text('🚀 Post Sekarang', `postdraft:${item.id}`)
     .row()
-    .text('🔄 Ganti Ide', `dregen:${item.id}`)
+    .text('🔄 Ganti Produk/Ide', `dregen:${item.id}`)
     .text(nextModeLabel, `dmode:${item.id}`)
     .row()
     .text('✏️ Edit Teks', `dedit:${item.id}`)

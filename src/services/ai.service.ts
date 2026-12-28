@@ -324,6 +324,8 @@ export interface GenerateDiscussionInput {
   topic?: string;
   mode?: DiscussionMode;
   trendingContext?: string;
+  focusProduct?: string;
+  avoidPrevious?: string[];
   settings: BotSettings;
 }
 
@@ -349,6 +351,21 @@ export async function generateDiscussionPost(
   const mode: DiscussionMode = input.mode ?? 'obrolan';
   const topicText = input.topic?.trim();
   const trendText = input.trendingContext?.trim();
+  const focusProduct = input.focusProduct?.trim();
+  const avoidList = (input.avoidPrevious ?? [])
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length > 0)
+    .slice(-5);
+
+  const avoidBlock =
+    avoidList.length > 0
+      ? [
+          '',
+          '=== DILARANG MENGULANG PRODUK / TOPIK DARI DRAFT SEBELUMNYA INI ===',
+          ...avoidList.map((prev, i) => `${i + 1}. "${prev.slice(0, 140)}"`),
+          '(WAJIB bahas produk/jenis barang & sudut pandang yang BENAR-BENAR BERBEDA dari daftar di atas!)',
+        ]
+      : [];
 
   // Mode 3: Cerita Bersambung (4-part viral story thread: 1 main post + 3 chained replies)
   if (mode === 'cerita') {
@@ -375,13 +392,19 @@ export async function generateDiscussionPost(
         ? `Buatkan utas cerita bersambung 4 bagian yang menarik & relatable tentang: "${topicText}".`
         : 'Buatkan utas cerita bersambung 4 bagian yang segar, relatable, dan berpotensi viral untuk pengguna Threads Indonesia.',
     ];
-    if (trendText) {
+    if (focusProduct) {
+      userParts.push(
+        '',
+        `Fokus produk/objek UTAMA yang WAJIB dijadikan latar cerita kali ini: ${focusProduct}`,
+      );
+    } else if (trendText) {
       userParts.push(
         '',
         '=== Konteks Tren Minggu Ini di Indonesia (boleh jadikan inspirasi latar cerita secara natural) ===',
         trendText,
       );
     }
+    userParts.push(...avoidBlock);
 
     const response = await client.chat.completions.create({
       model: env.NINEROUTER_CAPTION_MODEL,
@@ -450,13 +473,19 @@ export async function generateDiscussionPost(
         : 'Buatkan 1 post diskusi ringan yang segar, kontekstual, & relatable untuk pengguna Threads Indonesia.',
   ];
 
-  if (trendText) {
+  if (focusProduct) {
+    userParts.push(
+      '',
+      `Fokus produk/objek UTAMA yang WAJIB dibahas di postingan kali ini (bukan produk lain): ${focusProduct}`,
+    );
+  } else if (trendText) {
     userParts.push(
       '',
       '=== Konteks Tren Minggu Ini di Indonesia (gunakan 1 produk/hal paling relatable sebagai bahan pertanyaan) ===',
       trendText,
     );
   }
+  userParts.push(...avoidBlock);
 
   const response = await client.chat.completions.create({
     model: env.NINEROUTER_CAPTION_MODEL,

@@ -5,6 +5,7 @@ import {
   formatCompactViews,
   formatTrendingHtml,
   parseGoogleTrendsRss,
+  pickTrendingFocus,
   type TrendingReport,
 } from './trending.service.js';
 
@@ -72,5 +73,33 @@ describe('trending.service', () => {
     expect(kb.inline_keyboard.length).toBe(6); // 3 rows of 2 niches + Discuss/Spill + Story Thread + Refresh/Tutup
     expect(JSON.stringify(kb.inline_keyboard)).toContain('trend:story:skincare');
     expect(JSON.stringify(kb.inline_keyboard)).toContain('trend:spill:skincare');
+  });
+
+  it('rotates through different trending products and fallback categories on each cursor step', () => {
+    const report: TrendingReport = {
+      niche: 'Umum',
+      generatedAt: Date.now(),
+      youtubeVideos: [],
+      googleTrends: [],
+      products: [
+        { name: 'Kipas Portable Mini', whyTrending: 'Lagi viral', category: 'Rumah' },
+        { name: 'Earbuds ANC Pro', whyTrending: 'Murah bass oke', category: 'Gadget' },
+      ],
+      trendAngles: ['Cuaca panas bikin alat pendingin dicari'],
+      warnings: [],
+    };
+
+    const f0 = pickTrendingFocus(report, 0, { allowFallbackCategories: true });
+    const f1 = pickTrendingFocus(report, 1, { allowFallbackCategories: true });
+    const f2 = pickTrendingFocus(report, 2, { allowFallbackCategories: true });
+    const f3 = pickTrendingFocus(report, 3, { allowFallbackCategories: true });
+
+    expect(f0?.name).toBe('Kipas Portable Mini');
+    expect(f1?.name).toBe('Earbuds ANC Pro');
+    expect(f2?.name).toContain('Cuaca panas');
+    // Cursor 3 moves beyond cached trending pool into diverse daily category fallback
+    expect(f3?.name).toBeTruthy();
+    expect(f3?.name).not.toBe('Kipas Portable Mini');
+    expect(f3?.name).not.toBe('Earbuds ANC Pro');
   });
 });
