@@ -8,6 +8,7 @@ import {
   buildDraftPreviewCaption,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
+  formatDigestMessage,
   formatQueueListMessage,
   formatReplyAssistHtml,
   nextDiscussionMode,
@@ -94,6 +95,7 @@ describe('formatters & sanitization', () => {
       default_caption_style: 'variatif',
       default_use_topic_tag: false,
       smart_queue_mixing: true,
+      auto_fill_morning_slots: true,
       watermark_text: '',
       accent_color: '#EE4D2D',
       no_discount_badge: 'REKOMENDASI',
@@ -243,5 +245,15 @@ describe('formatters & sanitization', () => {
     expect(replyHtml).toContain('<pre>Sama banget');
     const replyKb = JSON.stringify(buildReplyAssistKeyboard('abc123').inline_keyboard);
     expect(replyKb).toContain('rassist:regen:abc123');
+
+    // Verify Morning Digest renders auto-fill summary block cleanly
+    const digestHtml = formatDigestMessage([discussionItem], settings, 1, {
+      enabled: true,
+      needed: 1,
+      created: [discussionItem],
+      errors: [],
+    });
+    expect(digestHtml).toContain('Auto-Fill Pagi (+1 slot otomatis masuk antrean)');
+    expect(digestHtml).toContain('#99 🤖');
   });
 });

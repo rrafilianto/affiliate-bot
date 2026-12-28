@@ -9,6 +9,7 @@ import {
 import { getAllLogsSince, getRecentThreadsLogs, updateLogMetrics } from '../db/logs.repo.js';
 import { fetchThreadsPostInsights } from '../publishers/threads.publisher.js';
 import type { PostLog } from '../types/index.js';
+import type { AutoFillResult } from './autofill.service.js';
 import { escapeHtml, formatDigestMessage, formatPerformanceReport } from '../telegram/formatters.js';
 
 export interface GroupStats {
@@ -75,7 +76,7 @@ function aggregateBy<K extends string>(
     .sort((a, b) => b.avgViews - a.avgViews);
 }
 
-export async function buildMorningDigestHtml(): Promise<string> {
+export async function buildMorningDigestHtml(autoFill?: AutoFillResult): Promise<string> {
   const settings = await getSettings();
   const slotsNeeded = settings.post_times.length;
   const smartMix = settings.smart_queue_mixing !== false;
@@ -85,7 +86,7 @@ export async function buildMorningDigestHtml(): Promise<string> {
     smartMix ? getLastPostedType() : Promise.resolve(null),
   ]);
   const projected = orderQueueWithSmartMix(queued, lastPostedType, smartMix);
-  return formatDigestMessage(projected, settings, totalQueued);
+  return formatDigestMessage(projected, settings, totalQueued, autoFill);
 }
 
 function getLogTypeLabel(log: PostLog): string {

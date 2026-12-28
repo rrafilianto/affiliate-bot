@@ -27,6 +27,7 @@ export interface BotSettings {
   default_caption_style: CaptionStyle;
   default_use_topic_tag: boolean;
   smart_queue_mixing: boolean;
+  auto_fill_morning_slots: boolean;
   watermark_text: string;
   accent_color: string;
   no_discount_badge: string;

@@ -1044,6 +1044,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await updateSettings({ smart_queue_mixing: v === 'on' || v === 'true' });
           break;
         }
+        case 'auto_fill': {
+          const v = value.toLowerCase();
+          if (!['on', 'off', 'true', 'false'].includes(v)) {
+            throw new Error('Nilai auto_fill harus on atau off');
+          }
+          await updateSettings({ auto_fill_morning_slots: v === 'on' || v === 'true' });
+          break;
+        }
         case 'accent_color':
           await updateSettings({ accent_color: value.toUpperCase() });
           break;
@@ -2028,6 +2036,12 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             await updateSettings({ smart_queue_mixing: next });
             await ctx.answerCallbackQuery({
               text: `🔀 Smart Mixing → ${next ? 'ON (Selang-seling)' : 'OFF (FIFO)'}`,
+            });
+          } else if (arg === 'auto_fill') {
+            const next = cur.auto_fill_morning_slots === false;
+            await updateSettings({ auto_fill_morning_slots: next });
+            await ctx.answerCallbackQuery({
+              text: `🤖 Auto-Fill Pagi → ${next ? 'ON (Otomatis isi slot kosong)' : 'OFF (Manual)'}`,
             });
           }
           await editMenuView('defaults');

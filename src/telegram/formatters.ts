@@ -2,6 +2,7 @@ import { InlineKeyboard } from 'grammy';
 import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
 import type { ReplyAssistResult } from '../services/ai.service.js';
+import type { AutoFillResult } from '../services/autofill.service.js';
 import { formatRupiah } from './parsers.js';
 
 export function discussionModeToCaptionStyle(mode: DiscussionMode): CaptionStyle {
@@ -404,27 +405,43 @@ export function formatDigestMessage(
   items: QueueItem[],
   settings: BotSettings,
   totalCount?: number,
+  autoFill?: AutoFillResult,
 ): string {
   const total = totalCount ?? items.length;
   const slots = settings.post_times;
   const todayItems = items.slice(0, slots.length);
   const missing = Math.max(0, slots.length - todayItems.length);
+  const autoFilledIds = new Set((autoFill?.created ?? []).map((c) => c.id));
+
+  const flags: string[] = [];
+  if (settings.smart_queue_mixing !== false) flags.push('🔀 Smart Mix');
+  if (settings.auto_fill_morning_slots !== false) flags.push('🤖 Auto-Fill');
+  const flagSuffix = flags.length > 0 ? ` | ${flags.join(' · ')}` : '';
 
   const lines = [
     `☀️ <b>Rangkuman "Best Deal" Hari Ini</b>`,
-    `🗓 Zona waktu: <b>${escapeHtml(settings.timezone)}</b> | Total antrean: <b>${total}</b>${settings.smart_queue_mixing !== false ? ' | 🔀 Smart Mix' : ''}`,
+    `🗓 Zona waktu: <b>${escapeHtml(settings.timezone)}</b> | Total antrean: <b>${total}</b>${flagSuffix}`,
     '',
   ];
 
   if (todayItems.length === 0) {
-    lines.push('⚠️ <b>Antrean masih kosong!</b> Belum ada produk untuk jadwal hari ini.');
+    lines.push('⚠️ <b>Antrean masih kosong!</b> Belum ada konten untuk jadwal hari ini.');
   } else {
     todayItems.forEach((item, i) => {
       const slot = slots[i] ?? '-';
-      lines.push(`⏰ <b>${escapeHtml(slot)}</b> — #${item.id} ${escapeHtml(item.product_name.slice(0, 55))}`);
+      const autoBadge = autoFilledIds.has(item.id) ? ' 🤖' : '';
+      lines.push(
+        `⏰ <b>${escapeHtml(slot)}</b> — #${item.id}${autoBadge} ${escapeHtml(item.product_name.slice(0, 55))}`,
+      );
       if (item.post_type === 'discussion') {
+        const mode = getDiscussionModeFromItem(item);
         const partsCount = 1 + (item.thread_replies?.length ?? 0);
-        const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
+        const discLabel =
+          mode === 'cerita'
+            ? `📖 Utas Cerita (${partsCount} bag.)`
+            : mode === 'spill'
+              ? '🎯 Spill Rekomendasi'
+              : '💬 Obrolan Organik';
         lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
       } else {
         const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
@@ -434,9 +451,22 @@ export function formatDigestMessage(
     });
   }
 
+  if (autoFill && autoFill.created.length > 0) {
+    lines.push('', `🤖 <b>Auto-Fill Pagi (+${autoFill.created.length} slot otomatis masuk antrean):</b>`);
+    autoFill.created.forEach((item) => {
+      const snippet = item.caption_threads.replace(/\s+/g, ' ').trim().slice(0, 85);
+      lines.push(`• <b>#${item.id}</b> — <i>"${escapeHtml(snippet)}${item.caption_threads.length > 85 ? '…' : ''}"</i>`);
+    });
+    lines.push('<i>(Masih bisa hapus/ganti sebelum jam tayang lewat tombol 📋 Lihat Antrean di bawah.)</i>');
+  }
+
+  if (autoFill && autoFill.errors.length > 0) {
+    lines.push('', `⚠️ <b>Catatan Auto-Fill:</b> <code>${escapeHtml(autoFill.errors[0].slice(0, 140))}</code>`);
+  }
+
   if (missing > 0) {
     lines.push('');
-    lines.push(`🔔 <b>Pengingat:</b> Antrean untuk hari ini masih kurang <b>${missing} produk</b> lagi. Kirim foto + link Shopee untuk melengkapi slot.`);
+    lines.push(`🔔 <b>Pengingat:</b> Antrean untuk hari ini masih kurang <b>${missing} konten</b> lagi. Kirim foto + link Shopee atau pakai tombol cepat di bawah.`);
   }
 
   return lines.join('\n');

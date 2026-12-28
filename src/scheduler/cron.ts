@@ -4,6 +4,7 @@ import { getEnv } from '../config/env.js';
 import { getSettings } from '../db/settings.repo.js';
 import { publishNextFromQueue } from '../services/publish.service.js';
 import { buildMorningDigestHtml, syncInsightsAndBuildReportHtml } from '../services/report.service.js';
+import { autoFillMissingSlotsForToday, type AutoFillResult } from '../services/autofill.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
 import { getAppToken } from '../db/tokens.repo.js';
@@ -80,12 +81,26 @@ export class DynamicScheduler {
     const jitterMax = Math.max(0, settings.schedule_jitter_minutes || 0);
     this.lastSignature = scheduleSignature(settings);
 
-    // 1. Morning digest (default 07:30) with quick slot-fill buttons
+    // 1. Morning digest (default 07:30): auto-fill any missing daily slots first, then send digest + buttons
     const digestTask = cron.schedule(
       hhmmToCron(settings.digest_time),
       async () => {
         try {
-          const html = await buildMorningDigestHtml();
+          let autoFill: AutoFillResult | undefined;
+          try {
+            autoFill = await autoFillMissingSlotsForToday();
+            if (autoFill.created.length > 0) {
+              console.log(
+                `[cron:digest] Auto-fill menambahkan ${autoFill.created.length}/${autoFill.needed} konten organik ke antrean.`,
+              );
+            }
+          } catch (fillErr) {
+            console.error('[cron:digest:autofill] error:', fillErr);
+            const msg = fillErr instanceof Error ? fillErr.message : String(fillErr);
+            autoFill = { enabled: true, needed: 0, created: [], errors: [msg] };
+          }
+
+          const html = await buildMorningDigestHtml(autoFill);
           await this.bot.api.sendMessage(env.TELEGRAM_ADMIN_CHAT_ID, html, {
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },

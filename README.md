@@ -30,7 +30,7 @@ Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS meng
   - Dilengkapi **10 variasi template reply link** anti-spam bawaan di Supabase.
 - **Scheduler Dinamis, Smart Mixing & Laporan Insights:**
   - **Smart Queue Mixing (`ON` default):** Otomatis menyelang-seling post *Produk* dan *Diskusi/Spill/Cerita* pada prioritas yang sama (bisa di-toggle di `/setting`, dan item yang dinaikkan via tombol `⬆️` di `/antrean` tetap diutamakan).
-  - **07:30**: Rangkuman "Best Deal" hari ini + tombol cepat isi slot (`💬 Diskusi`, `🎯 Spill`, `📖 Utas Cerita`, `🔥 Trending`, `📋 Antrean`).
+  - **07:30**: **Auto-Fill Pagi (`ON` default, bisa di-toggle di `/setting`)** otomatis melengkapi slot kosong hari itu dengan rotasi acak 3 mode organik (*Obrolan / Spill / Utas Cerita*) dari produk trending langsung masuk antrean, lalu mengirim Rangkuman "Best Deal" hari ini + tombol cepat (`💬 Diskusi`, `🎯 Spill`, `📖 Utas Cerita`, `🔥 Trending`, `📦 Stok 3`, `📋 Antrean`).
   - **08:00, 12:00, 19:30**: Auto-post dengan **random jitter** (default `0–10` menit agar natural), **auto-retry 1x** untuk error 5xx/timeout sementara, dan **proteksi anti-post-dobel** jika reply utas gagal di tengah jalan.
   - **21:00**: Sinkron metrik **Threads Insights API** (`views, likes, replies, reposts, quotes, shares`) + laporan A/B lengkap dengan breakdown **3 Mode Diskusi** & **🏆 Top 3 Post Terbaik**.
   - **Harian & Mingguan**: Pengecekan/auto-refresh **Threads Long-Lived Token** + peringatan dini H-7 (harian 03:00), dan **Auto-Cleanup** draft menggantung (>24 jam) serta file Storage post lama (>14 hari) tiap Minggu 03:30.
