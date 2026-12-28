@@ -4,6 +4,7 @@ import {
   buildDiscussionPreviewHtml,
   buildDraftPreviewCaption,
   buildQueueKeyboard,
+  nextDiscussionMode,
 } from './formatters.js';
 import { nextBannerStyle, renderSettingsMenu, type SettingsView } from './settings.menu.js';
 import { adaptCaptionForLinkMode, sanitizeThreadsTopicTag } from '../services/ai.service.js';
@@ -31,6 +32,7 @@ describe('formatters & sanitization', () => {
       extra_image_public_urls: ['https://example.com/b.png', 'https://example.com/c.png'],
       caption_threads: longCaption,
       caption_x: 'Short',
+      thread_replies: [],
       banner_style: 'B',
       link_mode: 'reply',
       caption_style: 'variatif',
@@ -140,6 +142,7 @@ describe('formatters & sanitization', () => {
       extra_image_public_urls: [],
       caption_threads: 'Barang di bawah 50rb apa yang paling kepake di rumah kalian?',
       caption_x: 'Barang di bawah 50rb apa yang paling kepake?',
+      thread_replies: [],
       banner_style: 'P',
       link_mode: 'caption',
       caption_style: 'variatif',
@@ -155,8 +158,28 @@ describe('formatters & sanitization', () => {
 
     const discHtml = buildDiscussionPreviewHtml(discussionItem);
     expect(discHtml).toContain('Preview Draft Diskusi #99');
-    expect(discHtml).toContain('Teks Murni (Non-Jualan)');
+    expect(discHtml).toContain('Obrolan Organik');
     const discKb = buildDiscussionKeyboard(discussionItem);
-    expect(discKb.inline_keyboard.length).toBe(3);
+    expect(discKb.inline_keyboard.length).toBe(4);
+
+    const spillItem: QueueItem = { ...discussionItem, caption_style: 'santai' };
+    expect(buildDiscussionPreviewHtml(spillItem)).toContain('Spill Rekomendasi');
+
+    // Verify 3-way discussion mode cycle & multi-part story thread preview
+    expect(nextDiscussionMode('obrolan')).toBe('spill');
+    expect(nextDiscussionMode('spill')).toBe('cerita');
+    expect(nextDiscussionMode('cerita')).toBe('obrolan');
+
+    const storyItem: QueueItem = {
+      ...discussionItem,
+      caption_style: 'to_the_point',
+      caption_threads: 'Awalnya cuma iseng beli barang 20rb di Shopee 🧵👇',
+      thread_replies: ['Bagian 2 konflik', 'Bagian 3 pelajaran', 'Bagian 4 penutup?'],
+    };
+    const storyHtml = buildDiscussionPreviewHtml(storyItem);
+    expect(storyHtml).toContain('Cerita Bersambung (4 bagian)');
+    expect(storyHtml).toContain('[1/4] Post Utama:');
+    expect(storyHtml).toContain('[2/4] Reply 1:');
+    expect(storyHtml).toContain('[4/4] Reply 3:');
   });
 });

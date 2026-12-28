@@ -98,10 +98,13 @@ export async function publishItem(
     });
 
     const isDiscussion = item.post_type === 'discussion';
+    const storyParts = 1 + (item.thread_replies?.length ?? 0);
     const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
     const mediaLabel = slideCount > 1 ? ` | 🖼 Carousel ${slideCount} foto` : '';
     const metaLine = isDiscussion
-      ? `💬 <b>Post Diskusi (Teks)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
+      ? storyParts > 1
+        ? `📖 <b>Utas Cerita (${storyParts} bagian)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
+        : `💬 <b>Post Diskusi (Teks)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
       : `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`;
 
     const lines = [
@@ -112,7 +115,12 @@ export async function publishItem(
       ...results.map((r) => {
         const label = r.platform === 'threads' ? 'Threads' : 'X';
         const linkPart = r.postUrl ? `<a href="${escapeHtml(r.postUrl)}">Lihat Post</a>` : `ID: <code>${escapeHtml(r.postId)}</code>`;
-        const replyNote = r.replyId ? ' (+ Reply Link)' : '';
+        const replyNote =
+          isDiscussion && storyParts > 1
+            ? ` (+ ${storyParts - 1} Reply Utas)`
+            : r.replyId
+              ? ' (+ Reply Link)'
+              : '';
         return `• <b>${label}:</b> ${linkPart}${replyNote}`;
       }),
     ];

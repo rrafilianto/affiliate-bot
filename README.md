@@ -93,7 +93,7 @@ pm2 logs shopee-affiliate-bot
 - `/help` — Panduan cara input & semua perintah
 - `/format` — Template format pengiriman produk siap copy
 - `/trending [niche]` — Riset produk viral 7 hari terakhir (YouTube ID + Google Trends ID) dengan tombol pilih niche
-- `/diskusi [topik]` — Generate post teks diskusi/pertanyaan organik non-jualan untuk dongkrak interaksi & follower Threads
+- `/diskusi [spill|cerita] [topik]` — Generate post teks diskusi organik sesuai tren (`spill` untuk pancing orang share rekomendasi/link, `cerita` untuk utas cerita bersambung 4 bagian berantai di reply)
 - `/antrean` — Lihat daftar antrean aktif (dengan tombol Post & Hapus langsung)
 - `/hapus <id>` — Hapus item dari antrean
 - `/postnow` — Posting 1 item teratas sekarang juga

@@ -22,6 +22,7 @@ function makeItem(overrides: Partial<QueueItem>): QueueItem {
     extra_image_public_urls: [],
     caption_threads: 'test',
     caption_x: 'test',
+    thread_replies: [],
     banner_style: 'B',
     link_mode: 'reply',
     caption_style: 'variatif',

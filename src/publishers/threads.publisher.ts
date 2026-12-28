@@ -337,9 +337,37 @@ export class ThreadsPublisher implements SocialPublisher {
       // Non-fatal
     }
 
-    // 4. If product post with link_mode === 'reply', post Shopee affiliate link as first reply
+    // 4. Replies:
+    //    - If discussion story thread (thread_replies), chain replies sequentially (Post 1 -> Reply 2 -> Reply 3 -> ...)
+    //    - Else if product post with link_mode === 'reply', post Shopee affiliate link as first reply
     let replyId: string | null = null;
-    if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
+    const storyReplies = isDiscussion
+      ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
+      : [];
+
+    if (storyReplies.length > 0) {
+      let parentId = postId;
+      for (const partText of storyReplies) {
+        await sleep(3000);
+        const replyParams = new URLSearchParams({
+          media_type: 'TEXT',
+          text: partText.slice(0, 495),
+          reply_to_id: parentId,
+          access_token: accessToken,
+        });
+        const replyContainer = await threadsFetch<{ id: string }>(
+          `${THREADS_API_BASE}/${userId}/threads`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: replyParams.toString(),
+          },
+        );
+        await waitForContainerReady(replyContainer.id, accessToken);
+        parentId = await publishContainer(userId, replyContainer.id, accessToken);
+        replyId = parentId;
+      }
+    } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       await sleep(2500);
       const replyText = pickRandomReplyText(settings, item.shopee_url);
       const replyParams = new URLSearchParams({

@@ -69,6 +69,8 @@ describe('trending.service', () => {
     expect(contextSnippet).toContain('sunscreen spray');
 
     const kb = buildTrendingKeyboard('skincare');
-    expect(kb.inline_keyboard.length).toBe(5); // 3 rows of 2 niches + 1 row Discuss + 1 row Refresh/Tutup
+    expect(kb.inline_keyboard.length).toBe(6); // 3 rows of 2 niches + Discuss/Spill + Story Thread + Refresh/Tutup
+    expect(JSON.stringify(kb.inline_keyboard)).toContain('trend:story:skincare');
+    expect(JSON.stringify(kb.inline_keyboard)).toContain('trend:spill:skincare');
   });
 });

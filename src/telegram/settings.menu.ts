@@ -35,6 +35,8 @@ export type SettingInputField =
   | 'prompt_to_the_point'
   | 'prompt_variatif'
   | 'prompt_diskusi'
+  | 'prompt_diskusi_spill'
+  | 'prompt_diskusi_cerita'
   | 'add_reply';
 
 export const COLOR_PRESETS: Array<{ label: string; hex: string }> = [
@@ -162,18 +164,28 @@ export function renderSettingsMenu(
 
   if (view === 'prompts') {
     const diskusiSnippet = settings.caption_prompts.diskusi
-      ? truncate(settings.caption_prompts.diskusi, 150)
+      ? truncate(settings.caption_prompts.diskusi, 120)
+      : '(default bawaan)';
+    const spillSnippet = settings.caption_prompts.diskusi_spill
+      ? truncate(settings.caption_prompts.diskusi_spill, 100)
+      : '(default bawaan)';
+    const ceritaSnippet = settings.caption_prompts.diskusi_cerita
+      ? truncate(settings.caption_prompts.diskusi_cerita, 100)
       : '(default bawaan)';
     const html = [
       '🧠 <b>Prompt Copywriting AI (9Router)</b>',
       '',
-      `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 140))}</i>`,
+      `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 100))}</i>`,
       '',
-      `• <b>to_the_point:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.to_the_point, 140))}</i>`,
+      `• <b>to_the_point:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.to_the_point, 100))}</i>`,
       '',
-      `• <b>variatif:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.variatif, 140))}</i>`,
+      `• <b>variatif:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.variatif, 100))}</i>`,
       '',
       `• <b>diskusi (/diskusi):</b>\n<i>${escapeHtml(diskusiSnippet)}</i>`,
+      '',
+      `• <b>diskusi_spill (/diskusi spill):</b>\n<i>${escapeHtml(spillSnippet)}</i>`,
+      '',
+      `• <b>diskusi_cerita (/diskusi cerita):</b>\n<i>${escapeHtml(ceritaSnippet)}</i>`,
       '',
       '<i>Klik gaya yang ingin diubah, lalu ketik instruksi barunya langsung di chat.</i>',
     ].join('\n');
@@ -184,6 +196,9 @@ export function renderSettingsMenu(
       .row()
       .text('✏️ Edit Variatif', 'set:input:prompt_variatif')
       .text('✏️ Edit Diskusi', 'set:input:prompt_diskusi')
+      .row()
+      .text('🎯 Edit Spill', 'set:input:prompt_diskusi_spill')
+      .text('📖 Edit Cerita Utas', 'set:input:prompt_diskusi_cerita')
       .row()
       .text('⬅️ Kembali', 'set:view:main')
       .text('❌ Tutup', 'ui:close');
@@ -329,6 +344,18 @@ export function getSettingInputPrompt(field: SettingInputField): {
       return {
         promptHtml:
           '🧠 <b>Edit Prompt AI — Post /diskusi</b>\nKetik instruksi baru untuk generator post obrolan/pertanyaan organik (<code>/diskusi</code>):',
+        returnView: 'prompts',
+      };
+    case 'prompt_diskusi_spill':
+      return {
+        promptHtml:
+          '🎯 <b>Edit Prompt AI — Post /diskusi spill</b>\nKetik instruksi baru untuk generator post pancingan minta rekomendasi / spill produk (<code>/diskusi spill</code>):',
+        returnView: 'prompts',
+      };
+    case 'prompt_diskusi_cerita':
+      return {
+        promptHtml:
+          '📖 <b>Edit Prompt AI — Utas /diskusi cerita</b>\nKetik instruksi baru untuk generator cerita bersambung 4 bagian (<code>/diskusi cerita</code>):',
         returnView: 'prompts',
       };
     case 'add_reply':

@@ -1,6 +1,7 @@
 export type BannerStyle = 'A' | 'B' | 'P';
 export type LinkMode = 'reply' | 'caption';
 export type CaptionStyle = 'santai' | 'to_the_point' | 'variatif';
+export type DiscussionMode = 'obrolan' | 'spill' | 'cerita';
 export type PostType = 'product' | 'discussion';
 export type QueueStatus = 'draft' | 'queued' | 'posting' | 'posted' | 'failed' | 'cancelled';
 export type PlatformName = 'threads' | 'x';
@@ -10,6 +11,8 @@ export interface CaptionPrompts {
   to_the_point: string;
   variatif: string;
   diskusi?: string;
+  diskusi_spill?: string;
+  diskusi_cerita?: string;
 }
 
 export interface BotSettings {
@@ -50,6 +53,7 @@ export interface QueueItem {
   extra_image_public_urls: string[];
   caption_threads: string;
   caption_x: string;
+  thread_replies: string[];
   banner_style: BannerStyle;
   link_mode: LinkMode;
   caption_style: CaptionStyle;
@@ -113,6 +117,7 @@ export interface ExtractedProduct {
 export interface GeneratedCaptions {
   threads: string;
   x: string;
+  replies?: string[];
   topicTag: string | null;
 }
 

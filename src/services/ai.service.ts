@@ -4,6 +4,7 @@ import { getEnv } from '../config/env.js';
 import type {
   BotSettings,
   CaptionStyle,
+  DiscussionMode,
   ExtractedProduct,
   GeneratedCaptions,
   LinkMode,
@@ -321,16 +322,23 @@ export async function generateAffiliateCaptions(
 
 export interface GenerateDiscussionInput {
   topic?: string;
+  mode?: DiscussionMode;
   trendingContext?: string;
   settings: BotSettings;
 }
 
 const DEFAULT_DISCUSSION_PROMPT =
-  'Buat 1 postingan teks pendek khas Threads Indonesia (1-3 kalimat) yang murni obrolan/pertanyaan ringan soal belanja hemat, barang kepake sehari-hari, atau kebiasaan belanja online — 0% jualan, 0% link, 0% hashtag. Pilih acak salah satu sudut pandang: (1) tanya rekomendasi crowdsourcing barang murah tapi kepake, (2) debat ringan "tim A vs tim B" soal belanja, (3) pengakuan relatable isi keranjang belanja, (4) kebiasaan/trik anti-zonk sebelum beli online, atau (5) barang kecil yang ternyata kepake tiap hari. Bahasa santai seperti teman ngobrol (jangan pakai sapaan kaku seperti "Halo sobat hemat!"), wajib ditutup 1 pertanyaan terbuka yang gampang dibalas singkat.';
+  'Buat 1 postingan teks pendek khas Threads Indonesia (1-3 kalimat) yang murni obrolan/pertanyaan ringan soal belanja hemat, barang kepake sehari-hari, atau kebiasaan belanja online — 0% jualan, 0% link, 0% hashtag. Pilih acak salah satu sudut pandang: (1) minta rekomendasi produk dengan budget tertentu agar orang-orang ikut spill barang/link andalan mereka di komentar, (2) debat ringan "tim A vs tim B" soal belanja, (3) pengakuan relatable isi keranjang belanja, (4) kebiasaan/trik anti-zonk sebelum beli online, atau (5) barang kecil yang ternyata kepake tiap hari. Bahasa santai seperti teman ngobrol (jangan pakai sapaan kaku seperti "Halo sobat hemat!"), wajib ditutup 1 pertanyaan terbuka yang gampang dibalas.';
+
+const DEFAULT_SPILL_PROMPT =
+  'Buat 1 postingan teks pendek khas Threads Indonesia (1-3 kalimat) dengan gaya sedang mencari & meminta rekomendasi produk nyata dari netizen (sebutkan jenis barang yang sedang banyak dicari + kisaran budget wajar atau kriteria awet/anti-zonk). Tujuannya agar pembaca dan kreator lain ramai membalas sambil berbagi pengalaman, merk andalan, atau link produk di kolom komentar. Aturan ketat: terasa 100% organik seperti pembeli biasa yang sedang bingung memilih, JANGAN menyebut kata "affiliate" atau "promosi", cukup akhiri dengan kalimat natural seperti "Yang punya rekomendasi atau link barangnya boleh banget spill di komentar ya 👇". Tanpa link dan tanpa hashtag.';
+
+const DEFAULT_STORY_PROMPT =
+  'Buat cerita bersambung (utas / thread) 4 bagian khas Threads Indonesia yang sangat menarik, relatable, emosional atau lucu, dan berpotensi viral/banyak direpost tentang pengalaman belanja online, trik hemat nyata, atau pelajaran menghadapi barang murah vs mahal. Struktur wajib 4 bagian: (1) Hook pembuka yang bikin penasaran & stop scroll, diakhiri ajakan baca lanjut di bawah (🧵👇), (2) Konflik/kejadian nyata yang bikin pembaca merasa relate banget, (3) Titik balik atau 2-3 pelajaran praktis yang langsung berguna & layak di-save, (4) Penutup hangat + 1 pertanyaan terbuka agar pembaca ikut curhat pengalaman mereka di komentar. Bahasa santai seperti cerita ke teman, 0% jualan, 0% link, 0% hashtag.';
 
 /**
- * Generates an organic, non-promotional text-only discussion post for Threads & X
- * designed to drive replies and organic reach (optionally anchored to current Indonesian trends).
+ * Generates an organic, non-promotional text-only discussion post (single or 4-part story thread)
+ * for Threads & X designed to drive replies, retention, and organic reach.
  */
 export async function generateDiscussionPost(
   input: GenerateDiscussionInput,
@@ -338,34 +346,114 @@ export async function generateDiscussionPost(
   const env = getEnv();
   const client = getAIClient();
 
-  const instruction = input.settings.caption_prompts?.diskusi?.trim() || DEFAULT_DISCUSSION_PROMPT;
+  const mode: DiscussionMode = input.mode ?? 'obrolan';
   const topicText = input.topic?.trim();
   const trendText = input.trendingContext?.trim();
 
+  // Mode 3: Cerita Bersambung (4-part viral story thread: 1 main post + 3 chained replies)
+  if (mode === 'cerita') {
+    const storyInstruction =
+      input.settings.caption_prompts?.diskusi_cerita?.trim() || DEFAULT_STORY_PROMPT;
+
+    const systemPrompt = [
+      'Kamu adalah storyteller organik di Threads dan X (Twitter) berbahasa Indonesia dengan tema belanja hemat, pengalaman belanja online, dan kehidupan sehari-hari.',
+      `Instruksi gaya (cerita bersambung / utas): ${storyInstruction}`,
+      '',
+      'Aturan wajib:',
+      '- Buat TEPAT 4 bagian cerita yang saling menyambung mulus (Part 1 = Post Utama, Part 2-4 = Reply berantai).',
+      '- Setiap bagian panjangnya 150-260 karakter (maksimal 270 karakter agar enak dibaca di HP di Threads sekaligus muat rapi di X).',
+      '- Part 1 wajib punya hook kuat yang bikin penasaran & akhiri dengan penanda utas ringan seperti "🧵👇" atau "(lanjut di bawah 👇)".',
+      '- Part 4 wajib ditutup dengan 1 pertanyaan terbuka yang memancing orang ikut bercerita di kolom komentar.',
+      '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
+      '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Cerita Belanja", "Tips Hemat", "Belanja Online").',
+      '- Kembalikan HANYA JSON valid dengan format:',
+      '{ "parts": ["bagian 1...", "bagian 2...", "bagian 3...", "bagian 4..."], "topic_tag": "..." }',
+    ].join('\n');
+
+    const userParts: string[] = [
+      topicText
+        ? `Buatkan utas cerita bersambung 4 bagian yang menarik & relatable tentang: "${topicText}".`
+        : 'Buatkan utas cerita bersambung 4 bagian yang segar, relatable, dan berpotensi viral untuk pengguna Threads Indonesia.',
+    ];
+    if (trendText) {
+      userParts.push(
+        '',
+        '=== Konteks Tren Minggu Ini di Indonesia (boleh jadikan inspirasi latar cerita secara natural) ===',
+        trendText,
+      );
+    }
+
+    const response = await client.chat.completions.create({
+      model: env.NINEROUTER_CAPTION_MODEL,
+      temperature: 0.9,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userParts.join('\n') },
+      ],
+    });
+
+    const content = response.choices[0]?.message?.content ?? '';
+    const parsed = parseJsonFromModel<{
+      parts?: string[];
+      topic_tag?: string;
+    }>(content);
+
+    const parts = (parsed.parts ?? [])
+      .map((p) => String(p).trim().slice(0, 460))
+      .filter((p) => p.length > 0)
+      .slice(0, 6);
+
+    if (parts.length < 2) {
+      throw new Error('AI tidak mengembalikan minimal 2 bagian cerita utas.');
+    }
+
+    const topicTag = sanitizeThreadsTopicTag(parsed.topic_tag ?? topicText ?? 'Cerita Belanja');
+    return {
+      threads: parts[0],
+      x: parts[0].slice(0, 275),
+      replies: parts.slice(1),
+      topicTag,
+    };
+  }
+
+  const instruction =
+    mode === 'spill'
+      ? input.settings.caption_prompts?.diskusi_spill?.trim() || DEFAULT_SPILL_PROMPT
+      : input.settings.caption_prompts?.diskusi?.trim() || DEFAULT_DISCUSSION_PROMPT;
+
+  const modeExtraRule =
+    mode === 'spill'
+      ? '- WAJIB berbentuk permintaan rekomendasi barang yang konkret (sebutkan 1 kategori/jenis produk + kriteria atau budget) dan ajak pembaca secara natural untuk spill merk/link produk andalan mereka di kolom komentar (JANGAN sebut kata "affiliate").'
+      : '- Jika diberikan konteks tren saat ini, pilih SATU produk/fenomena paling menarik & relatable dari tren tersebut untuk dijadikan bahan obrolan/pertanyaan jujur (misalnya menanyakan pengalaman, apakah worth it, atau minta rekomendasi alternatif lebih hemat).';
+
   const systemPrompt = [
     'Kamu adalah kreator konten organik di Threads dan X (Twitter) berbahasa Indonesia dengan tema belanja hemat & kebutuhan sehari-hari.',
-    `Instruksi gaya: ${instruction}`,
+    `Instruksi gaya (${mode}): ${instruction}`,
     '',
     'Aturan wajib:',
     '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
-    '- Jika diberikan konteks tren saat ini, pilih SATU produk/fenomena paling menarik & relatable dari tren tersebut untuk dijadikan bahan obrolan/pertanyaan jujur (misalnya menanyakan pengalaman orang yang sudah pernah coba, apakah worth it, atau minta rekomendasi alternatif lebih hemat).',
+    modeExtraRule,
     '- Teks Threads: 1-3 kalimat pendek, maksimal 280 karakter, terasa seperti orang asli sedang ngobrol (maksimal 1-2 emoji natural).',
     '- Teks X: versi ringkas maksimal 240 karakter.',
-    '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Belanja Hemat", "Tips Rumah Tangga", "Skincare Lokal").',
+    '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Rekomendasi Barang", "Belanja Hemat", "Skincare Lokal").',
     '- Kembalikan HANYA JSON valid dengan format:',
     '{ "threads": "...", "x": "...", "topic_tag": "..." }',
   ].join('\n');
 
   const userParts: string[] = [
-    topicText
-      ? `Buatkan 1 post diskusi ringan tentang topik/niche: "${topicText}".`
-      : 'Buatkan 1 post diskusi ringan yang segar, kontekstual, & relatable untuk pengguna Threads Indonesia.',
+    mode === 'spill'
+      ? topicText
+        ? `Buatkan 1 post minta rekomendasi / spill produk yang natural tentang: "${topicText}".`
+        : 'Buatkan 1 post minta rekomendasi / spill produk yang natural & bikin banyak orang ingin ikut nimbrung berbagi rekomendasi di komentar.'
+      : topicText
+        ? `Buatkan 1 post diskusi ringan tentang topik/niche: "${topicText}".`
+        : 'Buatkan 1 post diskusi ringan yang segar, kontekstual, & relatable untuk pengguna Threads Indonesia.',
   ];
 
   if (trendText) {
     userParts.push(
       '',
-      '=== Konteks Tren Minggu Ini di Indonesia (gunakan 1 hal paling relatable sebagai pemicu obrolan) ===',
+      '=== Konteks Tren Minggu Ini di Indonesia (gunakan 1 produk/hal paling relatable sebagai bahan pertanyaan) ===',
       trendText,
     );
   }
@@ -397,6 +485,7 @@ export async function generateDiscussionPost(
   return {
     threads: threadsText,
     x: xText,
+    replies: [],
     topicTag,
   };
 }

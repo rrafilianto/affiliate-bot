@@ -482,7 +482,10 @@ export function buildTrendingKeyboard(activeNicheKey = 'umum'): InlineKeyboard {
     kb.text(`${mark}${n.label}`, `trend:${n.key}`);
     if (idx % 2 === 1) kb.row();
   });
-  kb.text('💬 Buat Post Diskusi dari Tren Ini', `trend:discuss:${activeNicheKey}`)
+  kb.text('💬 Post Diskusi', `trend:discuss:${activeNicheKey}`)
+    .text('🎯 Post Spill', `trend:spill:${activeNicheKey}`)
+    .row()
+    .text('📖 Utas Cerita Bersambung', `trend:story:${activeNicheKey}`)
     .row()
     .text('🔄 Refresh', `trend:refresh:${activeNicheKey}`)
     .text('❌ Tutup', 'ui:close');

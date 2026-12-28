@@ -66,7 +66,18 @@ export class XPublisher implements SocialPublisher {
     const postId = tweetRes.data.id;
     let replyId: string | null = null;
 
-    if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
+    const storyReplies = isDiscussion
+      ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
+      : [];
+
+    if (storyReplies.length > 0) {
+      let parentId = postId;
+      for (const partText of storyReplies) {
+        const replyRes = await client.v2.reply(partText.slice(0, 275), parentId);
+        parentId = replyRes.data.id;
+        replyId = parentId;
+      }
+    } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       const replyText = pickRandomReplyText(settings, item.shopee_url);
       const replyRes = await client.v2.reply(replyText, postId);
       replyId = replyRes.data.id;

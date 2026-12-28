@@ -1,7 +1,27 @@
 import { InlineKeyboard } from 'grammy';
-import type { BannerStyle, BotSettings, QueueItem } from '../types/index.js';
+import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
 import { formatRupiah } from './parsers.js';
+
+export function discussionModeToCaptionStyle(mode: DiscussionMode): CaptionStyle {
+  if (mode === 'spill') return 'santai';
+  if (mode === 'cerita') return 'to_the_point';
+  return 'variatif';
+}
+
+export function getDiscussionModeFromItem(item: QueueItem): DiscussionMode {
+  if (item.caption_style === 'to_the_point' || (item.thread_replies?.length ?? 0) > 0) {
+    return 'cerita';
+  }
+  if (item.caption_style === 'santai') return 'spill';
+  return 'obrolan';
+}
+
+export function nextDiscussionMode(current: DiscussionMode): DiscussionMode {
+  const order: DiscussionMode[] = ['obrolan', 'spill', 'cerita'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
 
 function getBannerStyleDisplay(style: BannerStyle): string {
   if (style === 'P') return 'Gaya P (Polos)';
@@ -88,26 +108,60 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
 }
 
 export function buildDiscussionPreviewHtml(item: QueueItem): string {
+  const mode = getDiscussionModeFromItem(item);
+  const replies = (item.thread_replies ?? []).filter((r) => r.trim().length > 0);
+  const totalParts = 1 + replies.length;
+
+  const modeLabel =
+    mode === 'cerita'
+      ? `📖 Cerita Bersambung (${totalParts} bagian)`
+      : mode === 'spill'
+        ? '🎯 Spill Rekomendasi (Pancing Komen)'
+        : '💬 Obrolan Organik';
+
   const lines = [
     `💬 <b>Preview Draft Diskusi #${item.id}</b>`,
     `📌 <b>${escapeHtml(item.product_name)}</b>`,
-    `🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b> | 📄 Mode: <b>Teks Murni (Non-Jualan)</b>`,
+    `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
     '',
-    '<b>Isi Post Threads:</b>',
-    escapeHtml(item.caption_threads),
   ];
+
+  if (replies.length > 0) {
+    lines.push(`<b>[1/${totalParts}] Post Utama:</b>`);
+    lines.push(escapeHtml(item.caption_threads));
+    replies.forEach((replyText, idx) => {
+      lines.push('');
+      lines.push(`<b>[${idx + 2}/${totalParts}] Reply ${idx + 1}:</b>`);
+      lines.push(escapeHtml(replyText));
+    });
+  } else {
+    lines.push('<b>Isi Post Threads:</b>');
+    lines.push(escapeHtml(item.caption_threads));
+  }
+
   return lines.join('\n');
 }
 
 export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
+  const mode = getDiscussionModeFromItem(item);
+  const nextMode = nextDiscussionMode(mode);
+  const nextModeLabel =
+    nextMode === 'cerita'
+      ? '📖 Ke Mode Cerita'
+      : nextMode === 'spill'
+        ? '🎯 Ke Mode Spill'
+        : '💬 Ke Mode Obrolan';
+
   return new InlineKeyboard()
     .text('✅ Masuk Antrean', `approve:${item.id}`)
     .text('🚀 Post Sekarang', `postdraft:${item.id}`)
     .row()
     .text('🔄 Ganti Ide', `dregen:${item.id}`)
-    .text('✏️ Edit Teks', `dedit:${item.id}`)
+    .text(nextModeLabel, `dmode:${item.id}`)
     .row()
+    .text('✏️ Edit Teks', `dedit:${item.id}`)
     .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
+    .row()
     .text('❌ Batal', `cancel:${item.id}`);
 }
 
@@ -164,7 +218,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /help — Tampilkan panduan ini',
     '• /format — Template format pengiriman produk siap copy',
     '• /trending — Riset produk viral 7 hari terakhir via YouTube ID & Google Trends (bisa <code>/trending niche</code>)',
-    '• /diskusi — Generate post obrolan/pertanyaan organik (bisa <code>/diskusi topik</code>)',
+    '• /diskusi — Generate post organik sesuai tren (bisa <code>/diskusi topik</code>, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> untuk utas bersambung)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
@@ -201,9 +255,9 @@ export function formatQueueListMessage(
       `${idx + 1}. <b>#${item.id}</b> ${escapeHtml(item.product_name.slice(0, 55))}`,
     );
     if (item.post_type === 'discussion') {
-      lines.push(
-        `   💬 Post Diskusi (Teks) | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`,
-      );
+      const partsCount = 1 + (item.thread_replies?.length ?? 0);
+      const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
+      lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
     } else {
       const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
       const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
@@ -243,7 +297,9 @@ export function formatDigestMessage(
       const slot = slots[i] ?? '-';
       lines.push(`⏰ <b>${escapeHtml(slot)}</b> — #${item.id} ${escapeHtml(item.product_name.slice(0, 55))}`);
       if (item.post_type === 'discussion') {
-        lines.push(`   💬 Post Diskusi (Teks) | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
+        const partsCount = 1 + (item.thread_replies?.length ?? 0);
+        const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
+        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
       } else {
         const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
         const disc = item.discount_percent ? ` <b>(-${item.discount_percent}%)</b>` : '';
