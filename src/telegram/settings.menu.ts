@@ -1,6 +1,18 @@
 import { InlineKeyboard } from 'grammy';
-import type { BotSettings } from '../types/index.js';
+import type { BannerStyle, BotSettings } from '../types/index.js';
 import { escapeHtml } from './formatters.js';
+
+export function bannerStyleName(style: BannerStyle): string {
+  if (style === 'A') return 'Kartu Promo';
+  if (style === 'P') return 'Polos';
+  return 'Minimalis';
+}
+
+export function nextBannerStyle(current: BannerStyle): BannerStyle {
+  const order: BannerStyle[] = ['B', 'A', 'P'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
 
 export type SettingsView =
   | 'main'
@@ -22,6 +34,7 @@ export type SettingInputField =
   | 'prompt_santai'
   | 'prompt_to_the_point'
   | 'prompt_variatif'
+  | 'prompt_diskusi'
   | 'add_reply';
 
 export const COLOR_PRESETS: Array<{ label: string; hex: string }> = [
@@ -93,21 +106,21 @@ export function renderSettingsMenu(
   }
 
   if (view === 'defaults') {
+    const nextBanner = nextBannerStyle(settings.default_banner_style);
+    const nextLink = settings.default_link_mode === 'reply' ? 'caption' : 'reply';
+
     const html = [
       '🎨 <b>Pengaturan Default &amp; Banner</b>',
       '',
-      `• Banner Default: <b>Gaya ${settings.default_banner_style}</b> (${settings.default_banner_style === 'B' ? 'Minimalis' : 'Kartu Promo'})`,
+      `• Banner Default: <b>Gaya ${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)})`,
       `• Posisi Link: <b>${settings.default_link_mode}</b>`,
       `• Gaya Caption: <b>${settings.default_caption_style}</b>`,
       `• Topic Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
       `• Warna Aksen: <b>${escapeHtml(settings.accent_color)}</b>`,
       `• Label Non-Diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
       '',
-      '<i>Tap tombol di bawah untuk langsung mengganti nilai default.</i>',
+      '<i>Tap tombol di bawah untuk langsung mengganti nilai default. (Gaya P = Foto Asli Polos tanpa banner)</i>',
     ].join('\n');
-
-    const nextBanner = settings.default_banner_style === 'B' ? 'A' : 'B';
-    const nextLink = settings.default_link_mode === 'reply' ? 'caption' : 'reply';
 
     const kb = new InlineKeyboard()
       .text(`🎨 Banner: ${settings.default_banner_style} → ${nextBanner}`, 'set:toggle:banner')
@@ -148,14 +161,19 @@ export function renderSettingsMenu(
   }
 
   if (view === 'prompts') {
+    const diskusiSnippet = settings.caption_prompts.diskusi
+      ? truncate(settings.caption_prompts.diskusi, 150)
+      : '(default bawaan)';
     const html = [
       '🧠 <b>Prompt Copywriting AI (9Router)</b>',
       '',
-      `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 160))}</i>`,
+      `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 140))}</i>`,
       '',
-      `• <b>to_the_point:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.to_the_point, 160))}</i>`,
+      `• <b>to_the_point:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.to_the_point, 140))}</i>`,
       '',
-      `• <b>variatif:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.variatif, 160))}</i>`,
+      `• <b>variatif:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.variatif, 140))}</i>`,
+      '',
+      `• <b>diskusi (/diskusi):</b>\n<i>${escapeHtml(diskusiSnippet)}</i>`,
       '',
       '<i>Klik gaya yang ingin diubah, lalu ketik instruksi barunya langsung di chat.</i>',
     ].join('\n');
@@ -165,6 +183,7 @@ export function renderSettingsMenu(
       .text('✏️ Edit To-the-point', 'set:input:prompt_to_the_point')
       .row()
       .text('✏️ Edit Variatif', 'set:input:prompt_variatif')
+      .text('✏️ Edit Diskusi', 'set:input:prompt_diskusi')
       .row()
       .text('⬅️ Kembali', 'set:view:main')
       .text('❌ Tutup', 'ui:close');
@@ -223,7 +242,7 @@ export function renderSettingsMenu(
     '',
     `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
     `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
-    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
+    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
     `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     '',
     'Pilih kategori pengaturan di bawah:',
@@ -304,6 +323,12 @@ export function getSettingInputPrompt(field: SettingInputField): {
       return {
         promptHtml:
           '🧠 <b>Edit Prompt AI — Gaya Variatif</b>\nKetik instruksi copywriting baru untuk gaya <b>variatif</b>:',
+        returnView: 'prompts',
+      };
+    case 'prompt_diskusi':
+      return {
+        promptHtml:
+          '🧠 <b>Edit Prompt AI — Post /diskusi</b>\nKetik instruksi baru untuk generator post obrolan/pertanyaan organik (<code>/diskusi</code>):',
         returnView: 'prompts',
       };
     case 'add_reply':

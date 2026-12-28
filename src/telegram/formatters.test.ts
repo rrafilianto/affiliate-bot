@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildDraftPreviewCaption, buildQueueKeyboard } from './formatters.js';
-import { renderSettingsMenu, type SettingsView } from './settings.menu.js';
+import {
+  buildDiscussionKeyboard,
+  buildDiscussionPreviewHtml,
+  buildDraftPreviewCaption,
+  buildQueueKeyboard,
+} from './formatters.js';
+import { nextBannerStyle, renderSettingsMenu, type SettingsView } from './settings.menu.js';
 import { adaptCaptionForLinkMode, sanitizeThreadsTopicTag } from '../services/ai.service.js';
 import type { BotSettings, QueueItem } from '../types/index.js';
 
@@ -11,6 +16,7 @@ describe('formatters & sanitization', () => {
       id: 42,
       telegram_user_id: 1,
       telegram_chat_id: 1,
+      post_type: 'product',
       shopee_url: 'https://s.shopee.co.id/abc',
       product_name: 'Headset Bluetooth <Pro> & Bass',
       original_price: 300_000,
@@ -108,5 +114,49 @@ describe('formatters & sanitization', () => {
 
     const qKb = buildQueueKeyboard([]);
     expect(qKb.inline_keyboard.length).toBe(1); // Refresh + Tutup row
+
+    // Verify 3-way banner style rotation B -> A -> P -> B
+    expect(nextBannerStyle('B')).toBe('A');
+    expect(nextBannerStyle('A')).toBe('P');
+    expect(nextBannerStyle('P')).toBe('B');
+
+    // Verify /diskusi preview HTML & keyboard
+    const discussionItem: QueueItem = {
+      id: 99,
+      telegram_user_id: 1,
+      telegram_chat_id: 1,
+      post_type: 'discussion',
+      shopee_url: '',
+      product_name: 'Diskusi: Belanja Hemat',
+      original_price: null,
+      promo_price: null,
+      discount_percent: null,
+      category: 'Belanja Hemat',
+      topic_tag: 'Belanja Hemat',
+      source_image_path: '',
+      banner_image_path: '',
+      banner_public_url: '',
+      extra_image_paths: [],
+      extra_image_public_urls: [],
+      caption_threads: 'Barang di bawah 50rb apa yang paling kepake di rumah kalian?',
+      caption_x: 'Barang di bawah 50rb apa yang paling kepake?',
+      banner_style: 'P',
+      link_mode: 'caption',
+      caption_style: 'variatif',
+      use_topic_tag: true,
+      status: 'draft',
+      priority: 0,
+      queued_at: null,
+      posted_at: null,
+      last_error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const discHtml = buildDiscussionPreviewHtml(discussionItem);
+    expect(discHtml).toContain('Preview Draft Diskusi #99');
+    expect(discHtml).toContain('Teks Murni (Non-Jualan)');
+    const discKb = buildDiscussionKeyboard(discussionItem);
+    expect(discKb.inline_keyboard.length).toBe(3);
   });
 });

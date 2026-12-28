@@ -19,6 +19,7 @@ import {
 import {
   adaptCaptionForLinkMode,
   generateAffiliateCaptions,
+  generateDiscussionPost,
 } from '../services/ai.service.js';
 import { prepareProductImage } from '../services/image.service.js';
 import { renderBannerPng } from '../services/banner.service.js';
@@ -32,6 +33,8 @@ import {
 } from '../services/diagnostics.service.js';
 import type { BannerStyle, CaptionStyle, LinkMode, QueueItem } from '../types/index.js';
 import {
+  buildDiscussionKeyboard,
+  buildDiscussionPreviewHtml,
   buildDraftEditKeyboard,
   buildDraftKeyboard,
   buildDraftPreviewCaption,
@@ -42,8 +45,10 @@ import {
   formatTemplateMessage,
 } from './formatters.js';
 import {
+  bannerStyleName,
   buildCancelInputKeyboard,
   getSettingInputPrompt,
+  nextBannerStyle,
   renderSettingsMenu,
   type SettingInputField,
   type SettingsView,
@@ -232,6 +237,7 @@ async function processProductSubmission(
     const draft = await createQueueDraft({
       telegram_user_id: userId,
       telegram_chat_id: chatId,
+      post_type: 'product',
       shopee_url: shopeeUrl,
       product_name: productName,
       original_price: parsed.originalPrice,
@@ -324,6 +330,66 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
   // /format
   bot.command('format', async (ctx) => {
     await ctx.reply(formatTemplateMessage(), { parse_mode: 'HTML' });
+  });
+
+  // /diskusi [topik opsional] — organic text-only discussion post generator
+  bot.command('diskusi', async (ctx) => {
+    const topic = ctx.match.trim();
+    const wait = await ctx.reply(
+      topic
+        ? `💬 Sedang membuat ide post diskusi tentang <b>${escapeHtml(topic)}</b>…`
+        : '💬 Sedang membuat ide post diskusi organik untuk Threads…',
+      { parse_mode: 'HTML' },
+    );
+
+    try {
+      const settings = await getSettings();
+      const generated = await generateDiscussionPost({ topic: topic || undefined, settings });
+
+      const draft = await createQueueDraft({
+        telegram_user_id: ctx.from!.id,
+        telegram_chat_id: ctx.chat.id,
+        post_type: 'discussion',
+        shopee_url: '',
+        product_name: topic
+          ? `Diskusi: ${topic.slice(0, 60)}`
+          : `Diskusi: ${generated.topicTag ?? 'Belanja Hemat'}`,
+        original_price: null,
+        promo_price: null,
+        discount_percent: null,
+        category: topic || null,
+        topic_tag: generated.topicTag,
+        source_image_path: '',
+        banner_image_path: '',
+        banner_public_url: '',
+        extra_image_paths: [],
+        extra_image_public_urls: [],
+        caption_threads: generated.threads,
+        caption_x: generated.x,
+        banner_style: 'P',
+        link_mode: 'caption',
+        caption_style: 'variatif',
+        use_topic_tag: settings.default_use_topic_tag,
+      });
+
+      await ctx.api.editMessageText(
+        ctx.chat.id,
+        wait.message_id,
+        buildDiscussionPreviewHtml(draft),
+        {
+          parse_mode: 'HTML',
+          reply_markup: buildDiscussionKeyboard(draft),
+        },
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await ctx.api.editMessageText(
+        ctx.chat.id,
+        wait.message_id,
+        `❌ Gagal membuat post diskusi:\n<code>${escapeHtml(msg)}</code>`,
+        { parse_mode: 'HTML' },
+      );
+    }
   });
 
   // /batal — cancel any active conversational input
@@ -495,6 +561,8 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           '',
           `• <b>variatif:</b>\n<code>${escapeHtml(settings.caption_prompts.variatif)}</code>`,
           '',
+          `• <b>diskusi:</b>\n<code>${escapeHtml(settings.caption_prompts.diskusi ?? '(default)')}</code>`,
+          '',
           'Ubah lewat chat: <code>/setting prompt santai Instruksi baru...</code>',
         ];
         await ctx.reply(lines.join('\n'), { parse_mode: 'HTML' });
@@ -547,7 +615,9 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           break;
         case 'banner': {
           const v = value.toUpperCase();
-          if (v !== 'A' && v !== 'B') throw new Error('Nilai banner harus A atau B');
+          if (v !== 'A' && v !== 'B' && v !== 'P') {
+            throw new Error('Nilai banner harus A, B, atau P (Polos)');
+          }
           await updateSettings({ default_banner_style: v as BannerStyle });
           break;
         }
@@ -582,12 +652,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         case 'prompt': {
           const sp = value.indexOf(' ');
           if (sp === -1) {
-            throw new Error('Format: /setting prompt <santai|to_the_point|variatif> <teks instruksi>');
+            throw new Error(
+              'Format: /setting prompt <santai|to_the_point|variatif|diskusi> <teks instruksi>',
+            );
           }
-          const styleKey = value.slice(0, sp).toLowerCase() as CaptionStyle;
+          const styleKey = value.slice(0, sp).toLowerCase() as keyof typeof settings.caption_prompts;
           const promptText = value.slice(sp + 1).trim();
-          if (!['santai', 'to_the_point', 'variatif'].includes(styleKey)) {
-            throw new Error('Gaya prompt harus santai, to_the_point, atau variatif');
+          if (!['santai', 'to_the_point', 'variatif', 'diskusi'].includes(styleKey)) {
+            throw new Error('Gaya prompt harus santai, to_the_point, variatif, atau diskusi');
           }
           await updateSettings({
             caption_prompts: {
@@ -750,6 +822,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 caption_prompts: { ...settings.caption_prompts, variatif: text },
               });
               break;
+            case 'prompt_diskusi':
+              await updateSettings({
+                caption_prompts: { ...settings.caption_prompts, diskusi: text },
+              });
+              break;
             case 'add_reply':
               await updateSettings({
                 reply_templates: [...settings.reply_templates, text],
@@ -854,15 +931,23 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
             await deleteStorageFiles([oldPath]);
           } else {
-            // field === 'caption'
-            const nextThreads =
-              item.link_mode === 'caption'
-                ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 495)
-                : text.replaceAll(item.shopee_url, '').trim().slice(0, 495);
-            const nextX =
-              item.link_mode === 'caption'
-                ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 275)
-                : text.replaceAll(item.shopee_url, '').trim().slice(0, 275);
+            // field === 'caption' (works for both product caption & discussion text)
+            let nextThreads: string;
+            let nextX: string;
+
+            if (item.post_type === 'discussion') {
+              nextThreads = text.trim().slice(0, 495);
+              nextX = text.trim().slice(0, 275);
+            } else {
+              nextThreads =
+                item.link_mode === 'caption'
+                  ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 495)
+                  : text.replaceAll(item.shopee_url, '').trim().slice(0, 495);
+              nextX =
+                item.link_mode === 'caption'
+                  ? adaptCaptionForLinkMode(text, item.shopee_url, 'caption', 275)
+                  : text.replaceAll(item.shopee_url, '').trim().slice(0, 275);
+            }
 
             updated = await updateQueueItem(item.id, {
               caption_threads: nextThreads,
@@ -873,34 +958,48 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           pendingInputs.delete(userId);
           await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
 
-          const previewCaption = buildDraftPreviewCaption(updated);
-          const previewKb = buildDraftKeyboard(updated);
-
-          if (newBannerBuffer) {
+          if (updated.post_type === 'discussion') {
             await ctx.api
-              .editMessageMedia(
+              .editMessageText(
                 activeInput.previewChatId,
                 activeInput.previewMessageId,
+                buildDiscussionPreviewHtml(updated),
                 {
-                  type: 'photo',
-                  media: new InputFile(
-                    newBannerBuffer,
-                    `banner-${updated.id}-${updated.banner_style}.png`,
-                  ),
-                  caption: previewCaption,
                   parse_mode: 'HTML',
+                  reply_markup: buildDiscussionKeyboard(updated),
                 },
-                { reply_markup: previewKb },
               )
               .catch(() => {});
           } else {
-            await ctx.api
-              .editMessageCaption(activeInput.previewChatId, activeInput.previewMessageId, {
-                caption: previewCaption,
-                parse_mode: 'HTML',
-                reply_markup: previewKb,
-              })
-              .catch(() => {});
+            const previewCaption = buildDraftPreviewCaption(updated);
+            const previewKb = buildDraftKeyboard(updated);
+
+            if (newBannerBuffer) {
+              await ctx.api
+                .editMessageMedia(
+                  activeInput.previewChatId,
+                  activeInput.previewMessageId,
+                  {
+                    type: 'photo',
+                    media: new InputFile(
+                      newBannerBuffer,
+                      `banner-${updated.id}-${updated.banner_style}.png`,
+                    ),
+                    caption: previewCaption,
+                    parse_mode: 'HTML',
+                  },
+                  { reply_markup: previewKb },
+                )
+                .catch(() => {});
+            } else {
+              await ctx.api
+                .editMessageCaption(activeInput.previewChatId, activeInput.previewMessageId, {
+                  caption: previewCaption,
+                  parse_mode: 'HTML',
+                  reply_markup: previewKb,
+                })
+                .catch(() => {});
+            }
           }
 
           await ctx.reply(`✅ Draft <b>#${updated.id}</b> berhasil diperbarui!`, {
@@ -1082,9 +1181,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         if (subAction === 'toggle') {
           const cur = await getSettings();
           if (arg === 'banner') {
-            const next: BannerStyle = cur.default_banner_style === 'B' ? 'A' : 'B';
+            const next = nextBannerStyle(cur.default_banner_style);
             await updateSettings({ default_banner_style: next });
-            await ctx.answerCallbackQuery({ text: `🎨 Banner default → Gaya ${next}` });
+            await ctx.answerCallbackQuery({
+              text: `🎨 Banner default → Gaya ${next} (${bannerStyleName(next)})`,
+            });
           } else if (arg === 'link_mode') {
             const next: LinkMode = cur.default_link_mode === 'reply' ? 'caption' : 'reply';
             await updateSettings({ default_link_mode: next });
@@ -1247,13 +1348,20 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await ctx.answerCallbackQuery({ text: `Draft #${id} sudah diproses sebelumnya.` });
           return;
         }
-        const slideCount = 1 + (updated.extra_image_public_urls?.length ?? 0);
-        const mediaNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
         await ctx.answerCallbackQuery({ text: `✅ #${id} masuk antrean!` });
-        await ctx.editMessageCaption({
-          caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} | 🔗 Link: ${updated.link_mode} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}${mediaNote}`,
-          parse_mode: 'HTML',
-        });
+        if (updated.post_type === 'discussion') {
+          await ctx.editMessageText(
+            `✅ <b>Masuk Antrean (#${updated.id})</b>\n💬 ${escapeHtml(updated.product_name)}\n🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}\n\n${escapeHtml(updated.caption_threads)}`,
+            { parse_mode: 'HTML' },
+          );
+        } else {
+          const slideCount = 1 + (updated.extra_image_public_urls?.length ?? 0);
+          const mediaNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
+          await ctx.editMessageCaption({
+            caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} (${bannerStyleName(updated.banner_style)}) | 🔗 Link: ${updated.link_mode} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}${mediaNote}`,
+            parse_mode: 'HTML',
+          });
+        }
         return;
       }
 
@@ -1264,10 +1372,16 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           return;
         }
         await ctx.answerCallbackQuery({ text: `🚀 Memposting #${id} sekarang…` });
-        await ctx.editMessageCaption({
-          caption: `🚀 <b>Sedang diposting sekarang (#${id})…</b>`,
-          parse_mode: 'HTML',
-        });
+        if (queued.post_type === 'discussion') {
+          await ctx.editMessageText(`🚀 <b>Sedang diposting sekarang (#${id})…</b>`, {
+            parse_mode: 'HTML',
+          });
+        } else {
+          await ctx.editMessageCaption({
+            caption: `🚀 <b>Sedang diposting sekarang (#${id})…</b>`,
+            parse_mode: 'HTML',
+          });
+        }
         await publishSpecificItem(id, bot, 'Instant Post');
         return;
       }
@@ -1280,17 +1394,82 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           ...(item.extra_image_paths ?? []),
         ]);
         await ctx.answerCallbackQuery({ text: `❌ Draft #${id} dibatalkan.` });
-        await ctx.editMessageCaption({
-          caption: `❌ <i>Draft #${id} dibatalkan & dihapus.</i>`,
+        if (item.post_type === 'discussion') {
+          await ctx.editMessageText(`❌ <i>Draft diskusi #${id} dibatalkan &amp; dihapus.</i>`, {
+            parse_mode: 'HTML',
+          });
+        } else {
+          await ctx.editMessageCaption({
+            caption: `❌ <i>Draft #${id} dibatalkan &amp; dihapus.</i>`,
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+
+      if (action === 'dregen') {
+        await ctx.answerCallbackQuery({ text: '🔄 Membuat ide diskusi baru…' });
+        const settings = await getSettings();
+        const generated = await generateDiscussionPost({
+          topic: item.category ?? undefined,
+          settings,
+        });
+        const updated = await updateQueueItem(id, {
+          caption_threads: generated.threads,
+          caption_x: generated.x,
+          topic_tag: generated.topicTag ?? item.topic_tag,
+        });
+        await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
           parse_mode: 'HTML',
+          reply_markup: buildDiscussionKeyboard(updated),
+        });
+        return;
+      }
+
+      if (action === 'dtag') {
+        const updated = await updateQueueItem(id, {
+          use_topic_tag: !item.use_topic_tag,
+        });
+        await ctx.answerCallbackQuery({
+          text: `🏷️ Topic Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}`,
+        });
+        await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
+          parse_mode: 'HTML',
+          reply_markup: buildDiscussionKeyboard(updated),
+        });
+        return;
+      }
+
+      if (action === 'dedit') {
+        if (!chatId || !messageId) return;
+        await ctx.answerCallbackQuery();
+        const prev = pendingInputs.get(userId);
+        if (prev) {
+          await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+        }
+        const sent = await ctx.api.sendMessage(
+          chatId,
+          `✏️ <b>Edit Teks Diskusi (#${item.id})</b>\nKetik teks postingan baru Anda (tanpa link):`,
+          { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+        );
+        pendingInputs.set(userId, {
+          kind: 'draft_edit',
+          draftId: item.id,
+          field: 'caption',
+          previewChatId: chatId,
+          previewMessageId: messageId,
+          promptMessageId: sent.message_id,
+          expiresAt: Date.now() + 10 * 60 * 1000,
         });
         return;
       }
 
       if (action === 'banner') {
-        await ctx.answerCallbackQuery({ text: '🎨 Merender ulang banner…' });
+        const nextStyle = nextBannerStyle(item.banner_style);
+        await ctx.answerCallbackQuery({
+          text: `🎨 Merender Gaya ${nextStyle} (${bannerStyleName(nextStyle)})…`,
+        });
         const settings = await getSettings();
-        const nextStyle: BannerStyle = item.banner_style === 'B' ? 'A' : 'B';
         const srcBuffer = await downloadImageFromStorage(item.source_image_path);
         const newBanner = await renderBannerPng({
           productImageBuffer: srcBuffer,

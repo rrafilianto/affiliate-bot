@@ -1,9 +1,18 @@
 import { getSupabase } from './supabase.js';
-import type { BannerStyle, CaptionStyle, LinkMode, PlatformName, PostLog, PostMetrics } from '../types/index.js';
+import type {
+  BannerStyle,
+  CaptionStyle,
+  LinkMode,
+  PlatformName,
+  PostLog,
+  PostMetrics,
+  PostType,
+} from '../types/index.js';
 
 export interface CreatePostLogInput {
   queue_item_id: number;
   platform: PlatformName;
+  post_type?: PostType;
   status: 'success' | 'failed';
   post_id?: string | null;
   reply_id?: string | null;
@@ -21,6 +30,7 @@ export async function insertPostLog(input: CreatePostLogInput): Promise<PostLog>
     .from('post_logs')
     .insert({
       ...input,
+      post_type: input.post_type ?? 'product',
       post_id: input.post_id ?? null,
       reply_id: input.reply_id ?? null,
       post_url: input.post_url ?? null,

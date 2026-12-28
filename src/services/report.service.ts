@@ -20,6 +20,7 @@ export interface PerformanceReportData {
   totalFailed: number;
   syncedCount: number;
   syncErrors: string[];
+  byPostType: GroupStats[];
   byBannerStyle: GroupStats[];
   byLinkMode: GroupStats[];
   byCaptionStyle: GroupStats[];
@@ -97,6 +98,7 @@ export async function syncInsightsAndBuildReportHtml(days = 7): Promise<string> 
   // Use Threads logs (or logs that have insights metrics) for A/B averages so X logs without views don't skew averages
   const insightsLogs = successLogs.filter((l) => l.platform === 'threads');
   const abSourceLogs = insightsLogs.length > 0 ? insightsLogs : successLogs;
+  const productAbLogs = abSourceLogs.filter((l) => (l.post_type ?? 'product') === 'product');
 
   const report: PerformanceReportData = {
     days,
@@ -104,18 +106,28 @@ export async function syncInsightsAndBuildReportHtml(days = 7): Promise<string> 
     totalFailed: failedLogs.length,
     syncedCount,
     syncErrors: syncErrors.slice(0, 3),
-    byBannerStyle: aggregateBy(
+    byPostType: aggregateBy(
       abSourceLogs,
+      (l) => l.post_type ?? 'product',
+      (k) => (k === 'discussion' ? '💬 Post Diskusi (Teks)' : '🛍️ Post Produk Affiliate'),
+    ),
+    byBannerStyle: aggregateBy(
+      productAbLogs,
       (l) => l.banner_style,
-      (k) => (k === 'B' ? 'Gaya B (Minimalis)' : 'Gaya A (Kartu Promo)'),
+      (k) =>
+        k === 'P'
+          ? 'Gaya P (Polos)'
+          : k === 'B'
+            ? 'Gaya B (Minimalis)'
+            : 'Gaya A (Kartu Promo)',
     ),
     byLinkMode: aggregateBy(
-      abSourceLogs,
+      productAbLogs,
       (l) => l.link_mode,
       (k) => (k === 'reply' ? 'Link di Reply' : 'Link di Caption'),
     ),
     byCaptionStyle: aggregateBy(
-      abSourceLogs,
+      productAbLogs,
       (l) => l.caption_style,
       (k) => k,
     ),

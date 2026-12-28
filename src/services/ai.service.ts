@@ -319,6 +319,75 @@ export async function generateAffiliateCaptions(
   };
 }
 
+export interface GenerateDiscussionInput {
+  topic?: string;
+  settings: BotSettings;
+}
+
+const DEFAULT_DISCUSSION_PROMPT =
+  'Buat 1 postingan teks pendek khas Threads Indonesia (1-3 kalimat) yang murni obrolan/pertanyaan ringan soal belanja hemat, barang kepake sehari-hari, atau kebiasaan belanja online — 0% jualan, 0% link, 0% hashtag. Pilih acak salah satu sudut pandang: (1) tanya rekomendasi crowdsourcing barang murah tapi kepake, (2) debat ringan "tim A vs tim B" soal belanja, (3) pengakuan relatable isi keranjang belanja, (4) kebiasaan/trik anti-zonk sebelum beli online, atau (5) barang kecil yang ternyata kepake tiap hari. Bahasa santai seperti teman ngobrol (jangan pakai sapaan kaku seperti "Halo sobat hemat!"), wajib ditutup 1 pertanyaan terbuka yang gampang dibalas singkat.';
+
+/**
+ * Generates an organic, non-promotional text-only discussion post for Threads & X
+ * designed to drive replies and organic reach.
+ */
+export async function generateDiscussionPost(
+  input: GenerateDiscussionInput,
+): Promise<GeneratedCaptions> {
+  const env = getEnv();
+  const client = getAIClient();
+
+  const instruction = input.settings.caption_prompts?.diskusi?.trim() || DEFAULT_DISCUSSION_PROMPT;
+  const topicText = input.topic?.trim();
+
+  const systemPrompt = [
+    'Kamu adalah kreator konten organik di Threads dan X (Twitter) berbahasa Indonesia dengan tema belanja hemat & kebutuhan sehari-hari.',
+    `Instruksi gaya: ${instruction}`,
+    '',
+    'Aturan wajib:',
+    '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
+    '- Teks Threads: 1-3 kalimat pendek, maksimal 280 karakter, terasa seperti orang asli sedang ngobrol (maksimal 1-2 emoji natural).',
+    '- Teks X: versi ringkas maksimal 240 karakter.',
+    '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Belanja Hemat", "Tips Rumah Tangga", "Rekomendasi Barang").',
+    '- Kembalikan HANYA JSON valid dengan format:',
+    '{ "threads": "...", "x": "...", "topic_tag": "..." }',
+  ].join('\n');
+
+  const userPrompt = topicText
+    ? `Buatkan 1 post diskusi ringan tentang topik: "${topicText}".`
+    : 'Buatkan 1 post diskusi ringan yang segar & relatable (pilih topik umum seputar belanja hemat, rumah tangga, gadget, atau kebiasaan belanja online).';
+
+  const response = await client.chat.completions.create({
+    model: env.NINEROUTER_CAPTION_MODEL,
+    temperature: 0.95,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  });
+
+  const content = response.choices[0]?.message?.content ?? '';
+  const parsed = parseJsonFromModel<{
+    threads?: string;
+    x?: string;
+    topic_tag?: string;
+  }>(content);
+
+  const threadsText = (parsed.threads ?? '').trim().slice(0, 495);
+  const xText = ((parsed.x ?? threadsText) || '').trim().slice(0, 275);
+  const topicTag = sanitizeThreadsTopicTag(parsed.topic_tag ?? topicText ?? 'Belanja Hemat');
+
+  if (!threadsText) {
+    throw new Error('AI mengembalikan teks diskusi kosong.');
+  }
+
+  return {
+    threads: threadsText,
+    x: xText,
+    topicTag,
+  };
+}
+
 export interface ModelCheckResult {
   ok: boolean;
   model: string;

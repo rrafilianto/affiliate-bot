@@ -16,9 +16,10 @@ Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS meng
   - Mendukung produk **diskon maupun non-diskon** (untuk non-diskon cukup hapus baris `Harga Promo:`), serta pengiriman teks format dulu baru kirim foto/albumnya.
 - **Auto Caption & Auto Banner:**
   - Caption Threads & X dibuat otomatis oleh **9Router** (`OpenAI-compatible`) menggunakan prompt dinamis di Supabase.
-  - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`):
+  - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`) dengan 3 pilihan gaya:
     - **Gaya B (Default):** Minimalis / Organik Threads look (`1080×1350`)
-    - **Gaya A (Cadangan / A-B Test):** Kartu Promo lengkap (`1080×1350`)
+    - **Gaya A:** Kartu Promo lengkap (`1080×1350`)
+    - **Gaya P (Polos):** Foto produk asli 100% bersih tanpa badge/teks harga (cocok untuk A/B/C test reach organik di Threads)
   - Upload banner otomatis ke **Supabase Storage** public bucket `banners` (untuk memenuhi syarat public HTTPS `image_url` Threads API).
 - **Eksperimen A/B Lengkap:**
   - Ganti **Gaya Banner (A/B)**, **Posisi Link (Reply 1 vs Caption)**, **Gaya Caption (`variatif` / `santai` / `to_the_point`)**, dan **Topic Tag (ON/OFF)** langsung dari tombol preview Telegram atau via `/setting`.
@@ -89,7 +90,8 @@ pm2 logs shopee-affiliate-bot
 ## 4. Perintah Telegram
 - `/help` — Panduan cara input & semua perintah
 - `/format` — Template format pengiriman produk siap copy
-- `/antrean` — Lihat daftar antrean aktif
+- `/diskusi [topik]` — Generate post teks diskusi/pertanyaan organik non-jualan untuk dongkrak interaksi & follower Threads
+- `/antrean` — Lihat daftar antrean aktif (dengan tombol Post & Hapus langsung)
 - `/hapus <id>` — Hapus item dari antrean
 - `/postnow` — Posting 1 item teratas sekarang juga
 - `/report` — Tarik metrik Threads Insights & perbandingan A/B (7 hari)

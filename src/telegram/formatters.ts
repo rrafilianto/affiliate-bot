@@ -1,7 +1,19 @@
 import { InlineKeyboard } from 'grammy';
-import type { BotSettings, QueueItem } from '../types/index.js';
+import type { BannerStyle, BotSettings, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
 import { formatRupiah } from './parsers.js';
+
+function getBannerStyleDisplay(style: BannerStyle): string {
+  if (style === 'P') return 'Gaya P (Polos)';
+  if (style === 'A') return 'Gaya A (Kartu Promo)';
+  return 'Gaya B (Minimalis)';
+}
+
+function getNextBannerStyle(current: BannerStyle): BannerStyle {
+  const order: BannerStyle[] = ['B', 'A', 'P'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
 
 export function escapeHtml(input: string): string {
   return input
@@ -27,7 +39,7 @@ export function buildDraftPreviewCaption(
     `📝 <b>Preview Draft #${item.id}</b>`,
     `📦 <b>${escapeHtml(item.product_name)}</b>`,
     `💰 ${priceLine}`,
-    `🎨 Banner: <b>Gaya ${item.banner_style}</b> | 🔗 Link: <b>${item.link_mode}</b>`,
+    `🎨 Banner: <b>${getBannerStyleDisplay(item.banner_style)}</b> | 🔗 Link: <b>${item.link_mode}</b>`,
     `✍️ Caption: <b>${item.caption_style}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
   ];
 
@@ -55,7 +67,8 @@ export function buildDraftPreviewCaption(
 }
 
 export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
-  const nextBanner = item.banner_style === 'B' ? 'A' : 'B';
+  const nextBanner = getNextBannerStyle(item.banner_style);
+  const nextBannerLabel = nextBanner === 'P' ? 'Polos (P)' : `Gaya ${nextBanner}`;
   const nextLink = item.link_mode === 'reply' ? 'caption' : 'reply';
 
   return new InlineKeyboard()
@@ -63,7 +76,7 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text('🚀 Post Sekarang', `postdraft:${item.id}`)
     .row()
     .text('🔄 Ubah Caption', `regen:${item.id}`)
-    .text(`🎨 Ganti Gaya ${nextBanner}`, `banner:${item.id}`)
+    .text(`🎨 Ke ${nextBannerLabel}`, `banner:${item.id}`)
     .row()
     .text(`🔗 Link: ${nextLink}`, `linkmode:${item.id}`)
     .text(`✍️ Gaya: ${item.caption_style}`, `capstyle:${item.id}`)
@@ -71,6 +84,30 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `tag:${item.id}`)
     .text('✏️ Edit Info', `editmenu:${item.id}`)
     .row()
+    .text('❌ Batal', `cancel:${item.id}`);
+}
+
+export function buildDiscussionPreviewHtml(item: QueueItem): string {
+  const lines = [
+    `💬 <b>Preview Draft Diskusi #${item.id}</b>`,
+    `📌 <b>${escapeHtml(item.product_name)}</b>`,
+    `🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b> | 📄 Mode: <b>Teks Murni (Non-Jualan)</b>`,
+    '',
+    '<b>Isi Post Threads:</b>',
+    escapeHtml(item.caption_threads),
+  ];
+  return lines.join('\n');
+}
+
+export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('✅ Masuk Antrean', `approve:${item.id}`)
+    .text('🚀 Post Sekarang', `postdraft:${item.id}`)
+    .row()
+    .text('🔄 Ganti Ide', `dregen:${item.id}`)
+    .text('✏️ Edit Teks', `dedit:${item.id}`)
+    .row()
+    .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
     .text('❌ Batal', `cancel:${item.id}`);
 }
 
@@ -126,6 +163,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '<b>🛠 Daftar Perintah:</b>',
     '• /help — Tampilkan panduan ini',
     '• /format — Template format pengiriman produk siap copy',
+    '• /diskusi — Generate post obrolan/pertanyaan organik (bisa <code>/diskusi topik</code>)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
@@ -158,16 +196,22 @@ export function formatQueueListMessage(
   ];
 
   items.forEach((item, idx) => {
-    const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
-    const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
-    const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
-    const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
     lines.push(
       `${idx + 1}. <b>#${item.id}</b> ${escapeHtml(item.product_name.slice(0, 55))}`,
     );
-    lines.push(
-      `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
-    );
+    if (item.post_type === 'discussion') {
+      lines.push(
+        `   💬 Post Diskusi (Teks) | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`,
+      );
+    } else {
+      const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
+      const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
+      const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+      const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
+      lines.push(
+        `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
+      );
+    }
   });
 
   lines.push('');
@@ -196,10 +240,14 @@ export function formatDigestMessage(
   } else {
     todayItems.forEach((item, i) => {
       const slot = slots[i] ?? '-';
-      const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
-      const disc = item.discount_percent ? ` <b>(-${item.discount_percent}%)</b>` : '';
       lines.push(`⏰ <b>${escapeHtml(slot)}</b> — #${item.id} ${escapeHtml(item.product_name.slice(0, 55))}`);
-      lines.push(`   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode}`);
+      if (item.post_type === 'discussion') {
+        lines.push(`   💬 Post Diskusi (Teks) | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
+      } else {
+        const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
+        const disc = item.discount_percent ? ` <b>(-${item.discount_percent}%)</b>` : '';
+        lines.push(`   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode}`);
+      }
     });
   }
 
@@ -227,9 +275,10 @@ export function formatPerformanceReport(data: PerformanceReportData): string {
   ];
 
   const blocks = [
-    formatGroupBlock('🎨 Gaya Banner', data.byBannerStyle),
-    formatGroupBlock('🔗 Posisi Link', data.byLinkMode),
-    formatGroupBlock('✍️ Gaya Caption', data.byCaptionStyle),
+    formatGroupBlock('📌 Tipe Post', data.byPostType),
+    formatGroupBlock('🎨 Gaya Banner (Produk)', data.byBannerStyle),
+    formatGroupBlock('🔗 Posisi Link (Produk)', data.byLinkMode),
+    formatGroupBlock('✍️ Gaya Caption (Produk)', data.byCaptionStyle),
     formatGroupBlock('🏷️ Topic Tag', data.byTopicTag),
   ].filter(Boolean);
 

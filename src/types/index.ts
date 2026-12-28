@@ -1,6 +1,7 @@
-export type BannerStyle = 'A' | 'B';
+export type BannerStyle = 'A' | 'B' | 'P';
 export type LinkMode = 'reply' | 'caption';
 export type CaptionStyle = 'santai' | 'to_the_point' | 'variatif';
+export type PostType = 'product' | 'discussion';
 export type QueueStatus = 'draft' | 'queued' | 'posting' | 'posted' | 'failed' | 'cancelled';
 export type PlatformName = 'threads' | 'x';
 
@@ -8,6 +9,7 @@ export interface CaptionPrompts {
   santai: string;
   to_the_point: string;
   variatif: string;
+  diskusi?: string;
 }
 
 export interface BotSettings {
@@ -33,6 +35,7 @@ export interface QueueItem {
   id: number;
   telegram_user_id: number;
   telegram_chat_id: number;
+  post_type: PostType;
   shopee_url: string;
   product_name: string;
   original_price: number | null;
@@ -73,6 +76,7 @@ export interface PostLog {
   id: number;
   queue_item_id: number;
   platform: PlatformName;
+  post_type: PostType;
   status: 'success' | 'failed';
   post_id: string | null;
   reply_id: string | null;

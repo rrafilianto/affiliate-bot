@@ -62,6 +62,7 @@ export async function publishItem(
       await insertPostLog({
         queue_item_id: item.id,
         platform: pub.platform,
+        post_type: item.post_type ?? 'product',
         status: 'success',
         post_id: res.postId,
         reply_id: res.replyId ?? null,
@@ -78,6 +79,7 @@ export async function publishItem(
       await insertPostLog({
         queue_item_id: item.id,
         platform: pub.platform,
+        post_type: item.post_type ?? 'product',
         status: 'failed',
         banner_style: item.banner_style,
         link_mode: item.link_mode,
@@ -95,13 +97,17 @@ export async function publishItem(
       last_error: null,
     });
 
+    const isDiscussion = item.post_type === 'discussion';
     const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
     const mediaLabel = slideCount > 1 ? ` | 🖼 Carousel ${slideCount} foto` : '';
+    const metaLine = isDiscussion
+      ? `💬 <b>Post Diskusi (Teks)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
+      : `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`;
 
     const lines = [
       `✅ <b>Berhasil Posting (${escapeHtml(triggerLabel)})</b>`,
       `📦 <b>#${item.id}</b> — ${escapeHtml(item.product_name)}`,
-      `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`,
+      metaLine,
       '',
       ...results.map((r) => {
         const label = r.platform === 'threads' ? 'Threads' : 'X';

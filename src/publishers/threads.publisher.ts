@@ -223,17 +223,38 @@ export class ThreadsPublisher implements SocialPublisher {
   async publish(item: QueueItem, settings: BotSettings): Promise<PublishResult> {
     const { accessToken, userId } = await resolveThreadsCredentials();
 
+    const isDiscussion = item.post_type === 'discussion';
     const safeTopicTag = item.use_topic_tag ? sanitizeThreadsTopicTag(item.topic_tag) : null;
-    const allImageUrls = [
-      item.banner_public_url,
-      ...(item.extra_image_public_urls ?? []),
-    ]
-      .filter((u) => Boolean(u && u.trim()))
-      .slice(0, 20);
+    const allImageUrls = isDiscussion
+      ? []
+      : [item.banner_public_url, ...(item.extra_image_public_urls ?? [])]
+          .filter((u) => Boolean(u && u.trim()))
+          .slice(0, 20);
 
     let mainContainerId: string;
 
-    if (allImageUrls.length >= 2) {
+    if (allImageUrls.length === 0) {
+      // Text-only post (e.g. /diskusi organic engagement post)
+      const textParams = new URLSearchParams({
+        media_type: 'TEXT',
+        text: item.caption_threads,
+        access_token: accessToken,
+      });
+      if (safeTopicTag) {
+        textParams.set('topic_tag', safeTopicTag);
+      }
+
+      const createRes = await threadsFetch<{ id: string }>(
+        `${THREADS_API_BASE}/${userId}/threads`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: textParams.toString(),
+        },
+      );
+      await waitForContainerReady(createRes.id, accessToken);
+      mainContainerId = createRes.id;
+    } else if (allImageUrls.length >= 2) {
       // 3-step CAROUSEL flow (2..20 images)
       // Step 1: Create individual child containers with is_carousel_item=true
       const childIds: string[] = [];
@@ -316,9 +337,9 @@ export class ThreadsPublisher implements SocialPublisher {
       // Non-fatal
     }
 
-    // 4. If link_mode === 'reply', post Shopee affiliate link as first reply
+    // 4. If product post with link_mode === 'reply', post Shopee affiliate link as first reply
     let replyId: string | null = null;
-    if (item.link_mode === 'reply') {
+    if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       await sleep(2500);
       const replyText = pickRandomReplyText(settings, item.shopee_url);
       const replyParams = new URLSearchParams({

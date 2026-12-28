@@ -435,6 +435,15 @@ async function buildStyleATree(input: RenderBannerInput): Promise<SatoriNode> {
 }
 
 export async function renderBannerPng(input: RenderBannerInput): Promise<Buffer> {
+  // Style P (Polos): pure original product photo with zero overlay badges/text
+  if (input.style === 'P') {
+    return sharp(input.productImageBuffer)
+      .rotate()
+      .resize(1080, 1350, { fit: 'inside', withoutEnlargement: false })
+      .png({ quality: 92 })
+      .toBuffer();
+  }
+
   const fonts = loadFonts();
   const tree =
     input.style === 'A' ? await buildStyleATree(input) : await buildStyleBTree(input);

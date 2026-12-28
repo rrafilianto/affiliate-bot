@@ -87,5 +87,21 @@ describe('image & banner pipeline', () => {
     expect(metaA.format).toBe('png');
     expect(metaA.width).toBe(1080);
     expect(metaA.height).toBe(1350);
+
+    // Style P (Polos): pure original product photo without banner text/badges
+    const bannerP = await renderBannerPng({
+      productImageBuffer: productImg,
+      productName: 'Botol Minum Vacuum Flask Stainless 1 Liter',
+      originalPrice: 150_000,
+      promoPrice: 89_000,
+      discountPercent: 41,
+      style: 'P',
+      settings: mockSettings,
+    });
+
+    const metaP = await sharp(bannerP).metadata();
+    expect(metaP.format).toBe('png');
+    expect(metaP.width).toBe(1080);
+    expect(metaP.height).toBe(1080);
   });
 });

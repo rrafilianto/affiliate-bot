@@ -7,6 +7,7 @@ function makeItem(overrides: Partial<QueueItem>): QueueItem {
     id: 1,
     telegram_user_id: 1,
     telegram_chat_id: 1,
+    post_type: 'product',
     shopee_url: 'https://s.shopee.co.id/test',
     product_name: 'Produk Test',
     original_price: 200_000,

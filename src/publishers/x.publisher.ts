@@ -32,33 +32,41 @@ export class XPublisher implements SocialPublisher {
       accessSecret: env.X_ACCESS_SECRET,
     });
 
-    // X allows up to 4 images per tweet
-    const imagePaths = [item.banner_image_path, ...(item.extra_image_paths ?? [])]
-      .filter((p) => Boolean(p && p.trim()))
-      .slice(0, 4);
+    const isDiscussion = item.post_type === 'discussion';
+    // X allows up to 4 images per tweet (or 0 for text-only discussion posts)
+    const imagePaths = isDiscussion
+      ? []
+      : [item.banner_image_path, ...(item.extra_image_paths ?? [])]
+          .filter((p) => Boolean(p && p.trim()))
+          .slice(0, 4);
 
-    const mediaIds: string[] = [];
-    for (const imgPath of imagePaths) {
-      const imageBuffer = await downloadImageFromStorage(imgPath);
-      const mediaId = await client.v1.uploadMedia(imageBuffer, { mimeType: 'image/png' });
-      mediaIds.push(mediaId);
+    let tweetRes;
+    if (imagePaths.length === 0) {
+      tweetRes = await client.v2.tweet({ text: item.caption_x });
+    } else {
+      const mediaIds: string[] = [];
+      for (const imgPath of imagePaths) {
+        const imageBuffer = await downloadImageFromStorage(imgPath);
+        const mediaId = await client.v1.uploadMedia(imageBuffer, { mimeType: 'image/png' });
+        mediaIds.push(mediaId);
+      }
+
+      const mediaTuple = mediaIds as
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string];
+
+      tweetRes = await client.v2.tweet({
+        text: item.caption_x,
+        media: { media_ids: mediaTuple },
+      });
     }
-
-    const mediaTuple = mediaIds as
-      | [string]
-      | [string, string]
-      | [string, string, string]
-      | [string, string, string, string];
-
-    const tweetRes = await client.v2.tweet({
-      text: item.caption_x,
-      media: { media_ids: mediaTuple },
-    });
 
     const postId = tweetRes.data.id;
     let replyId: string | null = null;
 
-    if (item.link_mode === 'reply') {
+    if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
       const replyText = pickRandomReplyText(settings, item.shopee_url);
       const replyRes = await client.v2.reply(replyText, postId);
       replyId = replyRes.data.id;
