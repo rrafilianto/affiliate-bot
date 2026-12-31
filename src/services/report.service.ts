@@ -197,7 +197,9 @@ export async function syncInsightsAndBuildReportHtml(days = 7): Promise<string> 
 
   if (env.ENABLE_THREADS) {
     try {
-      const threadsLogs = await getRecentThreadsLogs(days);
+      // Cap live Insights API sync to the 50 most recent posts to stay fast & quota-safe on 30-90d reports
+      // (older posts already retain their previously synced metrics in post_logs.metrics)
+      const threadsLogs = (await getRecentThreadsLogs(days)).slice(0, 50);
       for (const log of threadsLogs) {
         if (!log.post_id) continue;
         try {

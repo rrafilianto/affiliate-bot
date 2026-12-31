@@ -30,6 +30,36 @@ export function parseStockCommandArgs(raw: string): ParsedStockArgs {
   return { count: 3, topic: trimmed, clamped: false };
 }
 
+export type ParsedReportDaysResult =
+  | { ok: true; days: number }
+  | { ok: false; error: string };
+
+/**
+ * Parses `/report [days]` arguments (default 7, allowed range 1..90).
+ * Accepts "14", "14h", or "14 hari".
+ */
+export function parseReportDaysArg(raw: string): ParsedReportDaysResult {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) {
+    return { ok: true, days: 7 };
+  }
+  const match = trimmed.match(/^(\d+)(?:\s*(?:h|hari|d|days?))?$/);
+  if (!match) {
+    return {
+      ok: false,
+      error: 'Format salah. Gunakan angka 1–90 hari (contoh: <code>/report</code>, <code>/report 14</code>, atau <code>/report 30</code>).',
+    };
+  }
+  const days = Number(match[1]);
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    return {
+      ok: false,
+      error: 'Rentang hari laporan harus antara <b>1 sampai 90 hari</b>.',
+    };
+  }
+  return { ok: true, days };
+}
+
 export interface ParsedProductInput {
   productName: string | null;
   originalPrice: number | null;

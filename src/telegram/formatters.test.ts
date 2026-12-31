@@ -9,6 +9,7 @@ import {
   buildIncomingCommentKeyboard,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
+  buildReportKeyboard,
   formatDigestMessage,
   formatIncomingCommentHtml,
   formatQueueListMessage,
@@ -310,5 +311,9 @@ describe('formatters & sanitization', () => {
     expect(cmtKb).toContain('cmt:regen:7');
     expect(cmtKb).toContain('cmt:edit:7');
     expect(cmtKb).toContain('cmt:ignore:7');
+
+    const repKb = JSON.stringify(buildReportKeyboard(14).inline_keyboard);
+    expect(repKb).toContain('✓ 14 Hari');
+    expect(repKb).toContain('rep:30');
   });
 });

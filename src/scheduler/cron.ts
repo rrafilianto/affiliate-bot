@@ -14,7 +14,7 @@ import {
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
 import { getAppToken } from '../db/tokens.repo.js';
-import { buildDigestKeyboard, escapeHtml } from '../telegram/formatters.js';
+import { buildDigestKeyboard, buildReportKeyboard, escapeHtml } from '../telegram/formatters.js';
 
 function hhmmToCron(hhmm: string): string {
   const [hourStr, minStr] = hhmm.trim().split(':');
@@ -164,6 +164,7 @@ export class DynamicScheduler {
           await this.bot.api.sendMessage(env.TELEGRAM_ADMIN_CHAT_ID, html, {
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },
+            reply_markup: buildReportKeyboard(7),
           });
         } catch (err) {
           console.error('[cron:report] error:', err);

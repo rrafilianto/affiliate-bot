@@ -73,6 +73,7 @@ import {
   buildIncomingCommentKeyboard,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
+  buildReportKeyboard,
   discussionModeToCaptionStyle,
   escapeHtml,
   formatHelpMessage,
@@ -100,6 +101,7 @@ import {
   formatRupiah,
   parsePriceInputLine,
   parseProductSubmissionText,
+  parseReportDaysArg,
   parseStockCommandArgs,
   type ParsedProductInput,
 } from './parsers.js';
@@ -975,14 +977,24 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     }
   });
 
-  // /report
+  // /report [1-90 hari]
   bot.command('report', async (ctx) => {
-    const wait = await ctx.reply('📊 Menarik metrik Threads Insights & menghitung perbandingan A/B…');
+    const parsed = parseReportDaysArg(ctx.match);
+    if (!parsed.ok) {
+      await ctx.reply(`⚠️ ${parsed.error}`, { parse_mode: 'HTML' });
+      return;
+    }
+    const { days } = parsed;
+    const wait = await ctx.reply(
+      `📊 Menarik metrik Threads Insights & menghitung perbandingan A/B (<b>${days} hari terakhir</b>)…`,
+      { parse_mode: 'HTML' },
+    );
     try {
-      const html = await syncInsightsAndBuildReportHtml(7);
+      const html = await syncInsightsAndBuildReportHtml(days);
       await ctx.api.editMessageText(ctx.chat.id, wait.message_id, html, {
         parse_mode: 'HTML',
         link_preview_options: { is_disabled: true },
+        reply_markup: buildReportKeyboard(days),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1779,6 +1791,25 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         pendingInputs.delete(userId);
         await ctx.answerCallbackQuery({ text: 'Input dibatalkan.' });
         await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      // 1a0. Interactive /report period switcher (rep:<days>)
+      if (data.startsWith('rep:')) {
+        const days = Number(data.slice('rep:'.length));
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
+          await ctx.answerCallbackQuery({ text: 'Rentang hari tidak valid.' });
+          return;
+        }
+        await ctx.answerCallbackQuery({ text: `📊 Memuat laporan ${days} hari terakhir…` });
+        const html = await syncInsightsAndBuildReportHtml(days);
+        await ctx
+          .editMessageText(html, {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildReportKeyboard(days),
+          })
+          .catch(() => {});
         return;
       }
 

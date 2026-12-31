@@ -6,6 +6,7 @@ import {
   parsePriceInputLine,
   parsePriceToken,
   parseProductSubmissionText,
+  parseReportDaysArg,
   parseStockCommandArgs,
 } from './parsers.js';
 
@@ -125,5 +126,15 @@ describe('parsers', () => {
       clamped: true,
     });
     expect(parseStockCommandArgs('0')).toEqual({ count: 1, topic: '', clamped: true });
+  });
+
+  it('parses /report [days] arguments with range validation (1..90)', () => {
+    expect(parseReportDaysArg('')).toEqual({ ok: true, days: 7 });
+    expect(parseReportDaysArg('14')).toEqual({ ok: true, days: 14 });
+    expect(parseReportDaysArg('30 hari')).toEqual({ ok: true, days: 30 });
+    expect(parseReportDaysArg('90h')).toEqual({ ok: true, days: 90 });
+    expect(parseReportDaysArg('0').ok).toBe(false);
+    expect(parseReportDaysArg('120').ok).toBe(false);
+    expect(parseReportDaysArg('abc').ok).toBe(false);
   });
 });
