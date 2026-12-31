@@ -150,13 +150,42 @@ function fitCaptionWithUrl(caption: string, url: string, maxLen: number): string
   return body ? `${body}\n\n${url}` : url;
 }
 
-const REPLY_CTA_PATTERN = /(?:link|tautan)[^\n]*(?:komen|komentar|reply|balasan|bawah)/i;
+const REPLY_CTA_PATTERN =
+  /(?:(?:foto(?:\s+produk)?\s*(?:&|dan)\s*)?(?:link|tautan))[^\n]*(?:komen|komentar|reply|balasan|bawah)/i;
 const TRAILING_LINK_LEAD_PATTERN =
   /(?:^|\n)[^\n]{0,60}(?:link|cek\s+di\s+sini|beli\s+di\s+sini|checkout\s+di\s+sini|produknya\s+di\s+sini)[:\s👉👇⬇️➡️-]*$/i;
 
+function stripTrailingReplyCta(body: string): string {
+  let cleaned = body.trim();
+  const lines = cleaned.split('\n');
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+    lines.pop();
+  }
+  if (lines.length > 1 && REPLY_CTA_PATTERN.test(lines[lines.length - 1])) {
+    lines.pop();
+    cleaned = lines.join('\n').trim();
+  } else if (lines.length > 0) {
+    const lastLine = lines[lines.length - 1];
+    const strippedInline = lastLine
+      .replace(
+        /(?:^|[.!?]\s+)[^.!?]*(?:link|tautan)[^.!?]*(?:komen|komentar|reply|balasan|bawah)[^.!?]*$/i,
+        (m) => {
+          const leadPunct = m.match(/^[.!?]/);
+          return leadPunct ? leadPunct[0] : '';
+        },
+      )
+      .trim();
+    if (strippedInline.length > 0) {
+      lines[lines.length - 1] = strippedInline;
+      cleaned = lines.join('\n').trim();
+    }
+  }
+  return cleaned;
+}
+
 /**
- * Deterministically adapts an existing caption when switching between `reply` and `caption`
- * link modes without re-running the LLM, preserving the user's approved copy.
+ * Deterministically adapts an existing caption when switching between `caption`, `reply`,
+ * and `reply_media` link modes without re-running the LLM, preserving the user's approved copy.
  */
 export function adaptCaptionForLinkMode(
   caption: string,
@@ -167,39 +196,16 @@ export function adaptCaptionForLinkMode(
   let body = caption.replaceAll(shopeeUrl, '').trim();
 
   if (targetLinkMode === 'caption') {
-    // Strip trailing reply/comment CTA line if present
-    const lines = body.split('\n');
-    while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
-      lines.pop();
-    }
-    if (lines.length > 1 && REPLY_CTA_PATTERN.test(lines[lines.length - 1])) {
-      lines.pop();
-      body = lines.join('\n').trim();
-    } else if (lines.length > 0) {
-      // Handle single-paragraph caption where reply CTA is the last sentence
-      const lastLine = lines[lines.length - 1];
-      const strippedInline = lastLine
-        .replace(/(?:^|[.!?]\s+)[^.!?]*(?:link|tautan)[^.!?]*(?:komen|komentar|reply|balasan|bawah)[^.!?]*$/i, (m) => {
-          const leadPunct = m.match(/^[.!?]/);
-          return leadPunct ? leadPunct[0] : '';
-        })
-        .trim();
-      if (strippedInline.length > 0) {
-        lines[lines.length - 1] = strippedInline;
-        body = lines.join('\n').trim();
-      }
-    }
-
+    body = stripTrailingReplyCta(body);
     return fitCaptionWithUrl(body, shopeeUrl, maxLen);
   }
 
-  // targetLinkMode === 'reply': remove URL & any dangling lead-in label, then add compact reply CTA
-  body = body.replace(TRAILING_LINK_LEAD_PATTERN, '').trim();
-  const replyCta = 'Link-nya di kolom komentar ya 👇';
-
-  if (REPLY_CTA_PATTERN.test(body)) {
-    return body.slice(0, maxLen);
-  }
+  // targetLinkMode === 'reply' or 'reply_media': remove URL, old reply CTA & dangling lead-in, then add matching CTA
+  body = stripTrailingReplyCta(body).replace(TRAILING_LINK_LEAD_PATTERN, '').trim();
+  const replyCta =
+    targetLinkMode === 'reply_media'
+      ? 'Foto produk & link-nya di kolom komentar ya 👇'
+      : 'Link-nya di kolom komentar ya 👇';
 
   const maxBodyLen = Math.max(20, maxLen - replyCta.length - 2);
   const trimmedBody =
@@ -256,9 +262,11 @@ export async function generateAffiliateCaptions(
     .join(' | ');
 
   const linkRule =
-    input.linkMode === 'reply'
-      ? 'JANGAN masukkan URL/link di dalam teks caption. Akhiri dengan ajakan halus bahwa link ada di kolom komentar/reply (contoh: "Link-nya saya taruh di komentar ya 👇").'
-      : `Sertakan link Shopee ini secara rapi di bagian akhir caption: ${input.shopeeUrl}`;
+    input.linkMode === 'reply_media'
+      ? 'JANGAN masukkan URL/link di dalam teks caption. Post utama ini 100% TEKS ONLY (tanpa foto & tanpa link). Tulis hook/cerita/review yang bikin penasaran & akhiri dengan ajakan halus bahwa foto produk + link ada di komentar/reply (contoh: "Foto produk & link-nya aku taruh di komentar ya 👇").'
+      : input.linkMode === 'reply'
+        ? 'JANGAN masukkan URL/link di dalam teks caption. Akhiri dengan ajakan halus bahwa link ada di kolom komentar/reply (contoh: "Link-nya saya taruh di komentar ya 👇").'
+        : `Sertakan link Shopee ini secara rapi di bagian akhir caption: ${input.shopeeUrl}`;
 
   const systemPrompt = [
     'Kamu adalah copywriter affiliate Shopee untuk media sosial Threads dan X (Twitter) berbahasa Indonesia.',

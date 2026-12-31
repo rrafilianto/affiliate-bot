@@ -1,5 +1,5 @@
 import { InlineKeyboard } from 'grammy';
-import type { BannerStyle, BotSettings } from '../types/index.js';
+import type { BannerStyle, BotSettings, LinkMode } from '../types/index.js';
 import { escapeHtml } from './formatters.js';
 
 export function bannerStyleName(style: BannerStyle): string {
@@ -12,6 +12,24 @@ export function nextBannerStyle(current: BannerStyle): BannerStyle {
   const order: BannerStyle[] = ['B', 'A', 'P'];
   const idx = order.indexOf(current);
   return order[(idx + 1) % order.length];
+}
+
+export function nextLinkMode(current: LinkMode): LinkMode {
+  const order: LinkMode[] = ['reply', 'reply_media', 'caption'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+export function linkModeShortLabel(mode: LinkMode): string {
+  if (mode === 'reply_media') return 'Reply Semua';
+  if (mode === 'reply') return 'Reply Link';
+  return 'Caption';
+}
+
+export function linkModeFullLabel(mode: LinkMode): string {
+  if (mode === 'reply_media') return 'Reply Semua (Post Teks Only, Foto+Link di Reply)';
+  if (mode === 'reply') return 'Reply Link (Foto di Post, Link di Reply)';
+  return 'Caption (Foto+Link di Post)';
 }
 
 export type SettingsView =
@@ -132,13 +150,13 @@ export function renderSettingsMenu(
 
   if (view === 'defaults') {
     const nextBanner = nextBannerStyle(settings.default_banner_style);
-    const nextLink = settings.default_link_mode === 'reply' ? 'caption' : 'reply';
+    const nextLink = nextLinkMode(settings.default_link_mode);
 
     const html = [
       '🎨 <b>Pengaturan Default &amp; Banner</b>',
       '',
       `• Banner Default: <b>Gaya ${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)})`,
-      `• Posisi Link: <b>${settings.default_link_mode}</b>`,
+      `• Posisi Foto &amp; Link: <b>${linkModeFullLabel(settings.default_link_mode)}</b>`,
       `• Gaya Caption: <b>${settings.default_caption_style}</b>`,
       `• Topic Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b>`,
       `• Smart Mixing (Selang-Seling): <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b>`,
@@ -151,7 +169,7 @@ export function renderSettingsMenu(
 
     const kb = new InlineKeyboard()
       .text(`🎨 Banner: ${settings.default_banner_style} → ${nextBanner}`, 'set:toggle:banner')
-      .text(`🔗 Link: ${settings.default_link_mode} → ${nextLink}`, 'set:toggle:link_mode')
+      .text(`🔗 Ke ${linkModeShortLabel(nextLink)}`, 'set:toggle:link_mode')
       .row()
       .text(`✍️ Caption: ${settings.default_caption_style}`, 'set:toggle:caption_style')
       .text(`🏷️ Tag: ${settings.default_use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, 'set:toggle:topic_tag')
@@ -296,7 +314,7 @@ export function renderSettingsMenu(
     `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
     `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
     `💬 <b>Cek Komentar:</b> ${escapeHtml(cmtSummary)}`,
-    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b> | Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b> | Auto-Fill: <b>${settings.auto_fill_morning_slots !== false ? 'ON' : 'OFF'}</b>`,
+    `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${linkModeShortLabel(settings.default_link_mode)}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b> | Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b> | Auto-Fill: <b>${settings.auto_fill_morning_slots !== false ? 'ON' : 'OFF'}</b>`,
     `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     '',
     'Pilih kategori pengaturan di bawah:',

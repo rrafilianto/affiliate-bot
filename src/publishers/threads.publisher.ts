@@ -225,17 +225,20 @@ export class ThreadsPublisher implements SocialPublisher {
     const { accessToken, userId } = await resolveThreadsCredentials();
 
     const isDiscussion = item.post_type === 'discussion';
+    const mediaInReply = !isDiscussion && item.link_mode === 'reply_media';
     const safeTopicTag = item.use_topic_tag ? sanitizeThreadsTopicTag(item.topic_tag) : null;
     const allImageUrls = isDiscussion
       ? []
       : [item.banner_public_url, ...(item.extra_image_public_urls ?? [])]
           .filter((u) => Boolean(u && u.trim()))
           .slice(0, 20);
+    const mainImageUrls = mediaInReply ? [] : allImageUrls;
+    const replyImageUrls = mediaInReply ? allImageUrls : [];
 
     let mainContainerId: string;
 
-    if (allImageUrls.length === 0) {
-      // Text-only post (e.g. /diskusi organic engagement post)
+    if (mainImageUrls.length === 0) {
+      // Text-only post (/diskusi organic post OR product post with link_mode === 'reply_media')
       const textParams = new URLSearchParams({
         media_type: 'TEXT',
         text: item.caption_threads,
@@ -255,11 +258,11 @@ export class ThreadsPublisher implements SocialPublisher {
       );
       await waitForContainerReady(createRes.id, accessToken);
       mainContainerId = createRes.id;
-    } else if (allImageUrls.length >= 2) {
+    } else if (mainImageUrls.length >= 2) {
       // 3-step CAROUSEL flow (2..20 images)
       // Step 1: Create individual child containers with is_carousel_item=true
       const childIds: string[] = [];
-      for (const imgUrl of allImageUrls) {
+      for (const imgUrl of mainImageUrls) {
         const childParams = new URLSearchParams({
           media_type: 'IMAGE',
           image_url: imgUrl,
@@ -303,7 +306,7 @@ export class ThreadsPublisher implements SocialPublisher {
       // 2-step single IMAGE flow
       const params = new URLSearchParams({
         media_type: 'IMAGE',
-        image_url: allImageUrls[0],
+        image_url: mainImageUrls[0],
         text: item.caption_threads,
         access_token: accessToken,
       });
@@ -347,25 +350,94 @@ export class ThreadsPublisher implements SocialPublisher {
     let partialWarning: string | null = null;
     let remainingReplies: string[] = [];
 
-    const publishSingleReply = async (replyText: string, parentId: string): Promise<string> => {
+    const publishSingleReply = async (
+      replyText: string,
+      parentId: string,
+      imageUrls: string[] = [],
+    ): Promise<string> => {
       return withTransientRetry(
         async () => {
-          const replyParams = new URLSearchParams({
-            media_type: 'TEXT',
-            text: replyText,
-            reply_to_id: parentId,
-            access_token: accessToken,
-          });
-          const replyContainer = await threadsFetch<{ id: string }>(
-            `${THREADS_API_BASE}/${userId}/threads`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: replyParams.toString(),
-            },
-          );
-          await waitForContainerReady(replyContainer.id, accessToken);
-          return publishContainer(userId, replyContainer.id, accessToken);
+          let containerId: string;
+
+          if (imageUrls.length >= 2) {
+            // Carousel reply: create child item containers then parent CAROUSEL container with reply_to_id
+            const childIds: string[] = [];
+            for (const imgUrl of imageUrls) {
+              const childParams = new URLSearchParams({
+                media_type: 'IMAGE',
+                image_url: imgUrl,
+                is_carousel_item: 'true',
+                access_token: accessToken,
+              });
+              const childRes = await threadsFetch<{ id: string }>(
+                `${THREADS_API_BASE}/${userId}/threads`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                  body: childParams.toString(),
+                },
+              );
+              await waitForContainerReady(childRes.id, accessToken);
+              childIds.push(childRes.id);
+            }
+
+            const parentParams = new URLSearchParams({
+              media_type: 'CAROUSEL',
+              children: childIds.join(','),
+              text: replyText,
+              reply_to_id: parentId,
+              access_token: accessToken,
+            });
+            const parentRes = await threadsFetch<{ id: string }>(
+              `${THREADS_API_BASE}/${userId}/threads`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: parentParams.toString(),
+              },
+            );
+            await waitForContainerReady(parentRes.id, accessToken);
+            containerId = parentRes.id;
+          } else if (imageUrls.length === 1) {
+            // Single IMAGE reply
+            const imgParams = new URLSearchParams({
+              media_type: 'IMAGE',
+              image_url: imageUrls[0],
+              text: replyText,
+              reply_to_id: parentId,
+              access_token: accessToken,
+            });
+            const imgRes = await threadsFetch<{ id: string }>(
+              `${THREADS_API_BASE}/${userId}/threads`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: imgParams.toString(),
+              },
+            );
+            await waitForContainerReady(imgRes.id, accessToken);
+            containerId = imgRes.id;
+          } else {
+            // TEXT reply
+            const replyParams = new URLSearchParams({
+              media_type: 'TEXT',
+              text: replyText,
+              reply_to_id: parentId,
+              access_token: accessToken,
+            });
+            const replyContainer = await threadsFetch<{ id: string }>(
+              `${THREADS_API_BASE}/${userId}/threads`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: replyParams.toString(),
+              },
+            );
+            await waitForContainerReady(replyContainer.id, accessToken);
+            containerId = replyContainer.id;
+          }
+
+          return publishContainer(userId, containerId, accessToken);
         },
         {
           maxRetries: 2,
@@ -401,16 +473,23 @@ export class ThreadsPublisher implements SocialPublisher {
           break;
         }
       }
-    } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
+    } else if (
+      !isDiscussion &&
+      (item.link_mode === 'reply' || item.link_mode === 'reply_media') &&
+      (item.shopee_url || replyImageUrls.length > 0)
+    ) {
       await sleep(2500);
-      const replyText = pickRandomReplyText(settings, item.shopee_url);
+      const replyText = item.shopee_url ? pickRandomReplyText(settings, item.shopee_url) : '';
       try {
-        replyId = await publishSingleReply(replyText, postId);
+        replyId = await publishSingleReply(replyText, postId, replyImageUrls);
         publishedReplyCount = 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        partialWarning = `Post utama sudah terbit, tapi reply link Shopee gagal: ${msg}`;
-        remainingReplies = [replyText];
+        partialWarning =
+          replyImageUrls.length > 0
+            ? `Post utama (teks) sudah terbit, tapi reply foto + link Shopee gagal: ${msg}`
+            : `Post utama sudah terbit, tapi reply link Shopee gagal: ${msg}`;
+        remainingReplies = replyText ? [replyText] : [];
         console.error(`[threads:reply-link] ${partialWarning}`);
       }
     }

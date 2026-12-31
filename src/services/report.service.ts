@@ -164,7 +164,12 @@ export function buildPerformanceReportData(
     byLinkMode: aggregateBy(
       productAbLogs,
       (l) => l.link_mode,
-      (k) => (k === 'reply' ? 'Link di Reply' : 'Link di Caption'),
+      (k) =>
+        k === 'reply_media'
+          ? 'Foto + Link di Reply (Post Teks)'
+          : k === 'reply'
+            ? 'Link di Reply'
+            : 'Link di Caption',
     ),
     byCaptionStyle: aggregateBy(
       productAbLogs,

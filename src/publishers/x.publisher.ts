@@ -34,30 +34,35 @@ export class XPublisher implements SocialPublisher {
     });
 
     const isDiscussion = item.post_type === 'discussion';
-    // X allows up to 4 images per tweet (or 0 for text-only discussion posts)
+    const mediaInReply = !isDiscussion && item.link_mode === 'reply_media';
+    // X allows up to 4 images per tweet (or 0 for text-only discussion / reply_media main post)
     const imagePaths = isDiscussion
       ? []
       : [item.banner_image_path, ...(item.extra_image_paths ?? [])]
           .filter((p) => Boolean(p && p.trim()))
           .slice(0, 4);
+    const mainImagePaths = mediaInReply ? [] : imagePaths;
+    const replyImagePaths = mediaInReply ? imagePaths : [];
 
-    let tweetRes;
-    if (imagePaths.length === 0) {
-      tweetRes = await client.v2.tweet({ text: item.caption_x });
-    } else {
+    const uploadMediaTuple = async (paths: string[]) => {
       const mediaIds: string[] = [];
-      for (const imgPath of imagePaths) {
+      for (const imgPath of paths) {
         const imageBuffer = await downloadImageFromStorage(imgPath);
         const mediaId = await client.v1.uploadMedia(imageBuffer, { mimeType: 'image/png' });
         mediaIds.push(mediaId);
       }
-
-      const mediaTuple = mediaIds as
+      return mediaIds as
         | [string]
         | [string, string]
         | [string, string, string]
         | [string, string, string, string];
+    };
 
+    let tweetRes;
+    if (mainImagePaths.length === 0) {
+      tweetRes = await client.v2.tweet({ text: item.caption_x });
+    } else {
+      const mediaTuple = await uploadMediaTuple(mainImagePaths);
       tweetRes = await client.v2.tweet({
         text: item.caption_x,
         media: { media_ids: mediaTuple },
@@ -94,19 +99,31 @@ export class XPublisher implements SocialPublisher {
           break;
         }
       }
-    } else if (!isDiscussion && item.link_mode === 'reply' && item.shopee_url) {
-      const replyText = pickRandomReplyText(settings, item.shopee_url);
+    } else if (
+      !isDiscussion &&
+      (item.link_mode === 'reply' || item.link_mode === 'reply_media') &&
+      (item.shopee_url || replyImagePaths.length > 0)
+    ) {
+      const replyText = item.shopee_url ? pickRandomReplyText(settings, item.shopee_url) : '';
       try {
+        const replyMediaTuple =
+          replyImagePaths.length > 0 ? await uploadMediaTuple(replyImagePaths) : null;
         const replyRes = await withTransientRetry(
-          () => client.v2.reply(replyText, postId),
+          () =>
+            replyMediaTuple
+              ? client.v2.reply(replyText, postId, { media: { media_ids: replyMediaTuple } })
+              : client.v2.reply(replyText, postId),
           { maxRetries: 2, baseDelayMs: 4000 },
         );
         replyId = replyRes.data.id;
         publishedReplyCount = 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        partialWarning = `Tweet utama terbit, tapi reply link Shopee gagal: ${msg}`;
-        remainingReplies = [replyText];
+        partialWarning =
+          replyImagePaths.length > 0
+            ? `Tweet utama (teks) terbit, tapi reply foto + link Shopee gagal: ${msg}`
+            : `Tweet utama terbit, tapi reply link Shopee gagal: ${msg}`;
+        remainingReplies = replyText ? [replyText] : [];
       }
     }
 

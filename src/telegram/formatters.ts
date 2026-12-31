@@ -1,5 +1,5 @@
 import { InlineKeyboard } from 'grammy';
-import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, IncomingComment, QueueItem } from '../types/index.js';
+import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, IncomingComment, LinkMode, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
 import type { ReplyAssistResult } from '../services/ai.service.js';
 import type { AutoFillResult } from '../services/autofill.service.js';
@@ -37,6 +37,24 @@ function getNextBannerStyle(current: BannerStyle): BannerStyle {
   return order[(idx + 1) % order.length];
 }
 
+function getNextLinkMode(current: LinkMode): LinkMode {
+  const order: LinkMode[] = ['reply', 'reply_media', 'caption'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+function getLinkModeDisplay(mode: LinkMode): string {
+  if (mode === 'reply_media') return 'Reply Semua (Foto+Link)';
+  if (mode === 'reply') return 'Reply Link';
+  return 'Caption';
+}
+
+function getLinkModeShortButton(mode: LinkMode): string {
+  if (mode === 'reply_media') return 'Reply Semua';
+  if (mode === 'reply') return 'Reply Link';
+  return 'Caption';
+}
+
 export function escapeHtml(input: string): string {
   return input
     .replaceAll('&', '&amp;')
@@ -61,9 +79,13 @@ export function buildDraftPreviewCaption(
     `📝 <b>Preview Draft #${item.id}</b>`,
     `📦 <b>${escapeHtml(item.product_name)}</b>`,
     `💰 ${priceLine}`,
-    `🎨 Banner: <b>${getBannerStyleDisplay(item.banner_style)}</b> | 🔗 Link: <b>${item.link_mode}</b>`,
+    `🎨 Banner: <b>${getBannerStyleDisplay(item.banner_style)}</b> | 🔗 Posisi: <b>${getLinkModeDisplay(item.link_mode)}</b>`,
     `✍️ Caption: <b>${item.caption_style}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
   ];
+
+  if (item.link_mode === 'reply_media') {
+    lines.push('📝 <i>Post Utama = Teks Only • Foto/Carousel + Link terbit di Reply 1</i>');
+  }
 
   if (extraCount > 0) {
     lines.push(
@@ -91,7 +113,7 @@ export function buildDraftPreviewCaption(
 export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
   const nextBanner = getNextBannerStyle(item.banner_style);
   const nextBannerLabel = nextBanner === 'P' ? 'Polos (P)' : `Gaya ${nextBanner}`;
-  const nextLink = item.link_mode === 'reply' ? 'caption' : 'reply';
+  const nextLink = getNextLinkMode(item.link_mode);
 
   return new InlineKeyboard()
     .text('✅ Masuk Antrean', `approve:${item.id}`)
@@ -100,7 +122,7 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text('🔄 Ubah Caption', `regen:${item.id}`)
     .text(`🎨 Ke ${nextBannerLabel}`, `banner:${item.id}`)
     .row()
-    .text(`🔗 Link: ${nextLink}`, `linkmode:${item.id}`)
+    .text(`🔗 Ke ${getLinkModeShortButton(nextLink)}`, `linkmode:${item.id}`)
     .text(`✍️ Gaya: ${item.caption_style}`, `capstyle:${item.id}`)
     .row()
     .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `tag:${item.id}`)
@@ -422,7 +444,7 @@ export function formatQueueListMessage(
         const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
         const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
         lines.push(
-          `   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
+          `   💰 ${price}${disc} | Gaya ${item.banner_style} | ${getLinkModeShortButton(item.link_mode)} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
         );
       }
     });
@@ -490,7 +512,7 @@ export function formatDigestMessage(
       } else {
         const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
         const disc = item.discount_percent ? ` <b>(-${item.discount_percent}%)</b>` : '';
-        lines.push(`   💰 ${price}${disc} | Gaya ${item.banner_style} | Link: ${item.link_mode}`);
+        lines.push(`   💰 ${price}${disc} | Gaya ${item.banner_style} | ${getLinkModeShortButton(item.link_mode)}`);
       }
     });
   }

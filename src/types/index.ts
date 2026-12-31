@@ -1,5 +1,5 @@
 export type BannerStyle = 'A' | 'B' | 'P';
-export type LinkMode = 'reply' | 'caption';
+export type LinkMode = 'reply' | 'reply_media' | 'caption';
 export type CaptionStyle = 'santai' | 'to_the_point' | 'variatif';
 export type DiscussionMode = 'obrolan' | 'spill' | 'cerita';
 export type PostType = 'product' | 'discussion';

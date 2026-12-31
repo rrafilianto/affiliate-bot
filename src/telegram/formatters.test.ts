@@ -15,7 +15,7 @@ import {
   formatReplyAssistHtml,
   nextDiscussionMode,
 } from './formatters.js';
-import { nextBannerStyle, renderSettingsMenu, type SettingsView } from './settings.menu.js';
+import { nextBannerStyle, nextLinkMode, renderSettingsMenu, type SettingsView } from './settings.menu.js';
 import { adaptCaptionForLinkMode, sanitizeThreadsTopicTag } from '../services/ai.service.js';
 import type { BotSettings, QueueItem } from '../types/index.js';
 
@@ -70,12 +70,17 @@ describe('formatters & sanitization', () => {
     expect(sanitizeThreadsTopicTag('   ')).toBeNull();
   });
 
-  it('preserves main caption body when toggling link mode between reply and caption', () => {
+  it('preserves main caption body when toggling link mode across reply, reply_media, and caption', () => {
     const url = 'https://s.shopee.co.id/abc123';
     const initialReplyCaption =
       'Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\nLink-nya saya taruh di komentar ya 👇';
 
-    const asCaption = adaptCaptionForLinkMode(initialReplyCaption, url, 'caption', 495);
+    const asReplyMedia = adaptCaptionForLinkMode(initialReplyCaption, url, 'reply_media', 495);
+    expect(asReplyMedia).toBe(
+      'Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\nFoto produk & link-nya di kolom komentar ya 👇',
+    );
+
+    const asCaption = adaptCaptionForLinkMode(asReplyMedia, url, 'caption', 495);
     expect(asCaption).toBe(`Earbuds ANC ini bass-nya mantap banget untuk harga 149rb!\n\n${url}`);
 
     const backToReply = adaptCaptionForLinkMode(asCaption, url, 'reply', 495);
@@ -138,10 +143,13 @@ describe('formatters & sanitization', () => {
     expect(digestJson).toContain('digest:stok3');
     expect(digestJson).toContain('digest:queue');
 
-    // Verify 3-way banner style rotation B -> A -> P -> B
+    // Verify 3-way banner style rotation B -> A -> P -> B and 3-way link mode rotation
     expect(nextBannerStyle('B')).toBe('A');
     expect(nextBannerStyle('A')).toBe('P');
     expect(nextBannerStyle('P')).toBe('B');
+    expect(nextLinkMode('reply')).toBe('reply_media');
+    expect(nextLinkMode('reply_media')).toBe('caption');
+    expect(nextLinkMode('caption')).toBe('reply');
 
     // Verify /diskusi preview HTML & keyboard
     const discussionItem: QueueItem = {

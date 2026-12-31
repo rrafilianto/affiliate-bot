@@ -57,6 +57,7 @@ describe('report.service analytics', () => {
         queue_item_id: 104,
         post_type: 'product',
         banner_style: 'P',
+        link_mode: 'reply_media',
         caption_style: 'santai',
         metrics: { views: 410, likes: 12, replies: 3, reposts: 1 },
         queue_items: { product_name: 'Earbuds ANC Mini' },
@@ -70,6 +71,7 @@ describe('report.service analytics', () => {
       '🎯 Spill Rekomendasi',
       '💬 Obrolan Organik',
     ]);
+    expect(data.byLinkMode.map((g) => g.label)).toEqual(['Foto + Link di Reply (Post Teks)']);
     // Product caption style should not include discussion logs
     expect(data.byCaptionStyle).toHaveLength(1);
     expect(data.byCaptionStyle[0].posts).toBe(1);

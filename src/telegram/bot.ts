@@ -87,7 +87,10 @@ import {
   bannerStyleName,
   buildCancelInputKeyboard,
   getSettingInputPrompt,
+  linkModeFullLabel,
+  linkModeShortLabel,
   nextBannerStyle,
+  nextLinkMode,
   renderSettingsMenu,
   type SettingInputField,
   type SettingsView,
@@ -1097,7 +1100,9 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         }
         case 'link_mode': {
           const v = value.toLowerCase();
-          if (v !== 'reply' && v !== 'caption') throw new Error('Nilai link_mode harus reply atau caption');
+          if (v !== 'reply' && v !== 'reply_media' && v !== 'caption') {
+            throw new Error('Nilai link_mode harus reply, reply_media, atau caption');
+          }
           await updateSettings({ default_link_mode: v as LinkMode });
           break;
         }
@@ -2289,9 +2294,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               text: `🎨 Banner default → Gaya ${next} (${bannerStyleName(next)})`,
             });
           } else if (arg === 'link_mode') {
-            const next: LinkMode = cur.default_link_mode === 'reply' ? 'caption' : 'reply';
+            const next = nextLinkMode(cur.default_link_mode);
             await updateSettings({ default_link_mode: next });
-            await ctx.answerCallbackQuery({ text: `🔗 Link default → ${next}` });
+            await ctx.answerCallbackQuery({
+              text: `🔗 Posisi default → ${linkModeFullLabel(next)}`,
+            });
           } else if (arg === 'caption_style') {
             const next = nextCaptionStyle(cur.default_caption_style);
             await updateSettings({ default_caption_style: next });
@@ -2475,7 +2482,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           const slideCount = 1 + (updated.extra_image_public_urls?.length ?? 0);
           const mediaNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
           await ctx.editMessageCaption({
-            caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} (${bannerStyleName(updated.banner_style)}) | 🔗 Link: ${updated.link_mode} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}${mediaNote}`,
+            caption: `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n🎨 Gaya ${updated.banner_style} (${bannerStyleName(updated.banner_style)}) | 🔗 ${linkModeShortLabel(updated.link_mode)} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}${mediaNote}`,
             parse_mode: 'HTML',
           });
         }
@@ -2743,29 +2750,31 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       }
 
       if (action === 'linkmode') {
-        const nextLinkMode: LinkMode = item.link_mode === 'reply' ? 'caption' : 'reply';
+        const nextMode = nextLinkMode(item.link_mode);
         await ctx.answerCallbackQuery({
           text:
-            nextLinkMode === 'caption'
-              ? '🔗 Pindah link ke caption (isi caption tetap)…'
-              : '🔗 Pindah link ke reply (isi caption tetap)…',
+            nextMode === 'reply_media'
+              ? '🔗 Mode Reply Semua (Post Teks Only, Foto+Link di Reply)…'
+              : nextMode === 'caption'
+                ? '🔗 Pindah link ke caption (isi caption tetap)…'
+                : '🔗 Mode Reply Link (Foto di Post, Link di Reply)…',
         });
 
         const nextThreadsCaption = adaptCaptionForLinkMode(
           item.caption_threads,
           item.shopee_url,
-          nextLinkMode,
+          nextMode,
           495,
         );
         const nextXCaption = adaptCaptionForLinkMode(
           item.caption_x,
           item.shopee_url,
-          nextLinkMode,
+          nextMode,
           275,
         );
 
         const updated = await updateQueueItem(id, {
-          link_mode: nextLinkMode,
+          link_mode: nextMode,
           caption_threads: nextThreadsCaption,
           caption_x: nextXCaption,
         });

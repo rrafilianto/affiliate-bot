@@ -27,7 +27,7 @@ Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS meng
     - **Gaya P (Polos):** Foto produk asli 100% bersih tanpa badge/teks harga (cocok untuk A/B/C test reach organik di Threads)
   - Upload banner otomatis ke **Supabase Storage** public bucket `banners` (untuk memenuhi syarat public HTTPS `image_url` Threads API).
 - **Eksperimen A/B Lengkap:**
-  - Ganti **Gaya Banner (A/B)**, **Posisi Link (Reply 1 vs Caption)**, **Gaya Caption (`variatif` / `santai` / `to_the_point`)**, dan **Topic Tag (ON/OFF)** langsung dari tombol preview Telegram atau via `/setting`.
+  - Ganti **Gaya Banner (B/A/P)**, **Posisi Foto & Link (`Caption` / `Reply Link` / `Reply Semua`: Post Utama Teks Only + Foto/Carousel & Link di Reply 1)**, **Gaya Caption (`variatif` / `santai` / `to_the_point`)**, dan **Topic Tag (ON/OFF)** langsung dari tombol preview Telegram atau via `/setting`.
   - Dilengkapi **10 variasi template reply link** anti-spam bawaan di Supabase.
 - **Scheduler Dinamis, Smart Mixing & Laporan Insights:**
   - **Smart Queue Mixing (`ON` default):** Otomatis menyelang-seling post *Produk* dan *Diskusi/Spill/Cerita* pada prioritas yang sama (bisa di-toggle di `/setting`, dan item yang dinaikkan via tombol `⬆️` di `/antrean` tetap diutamakan).

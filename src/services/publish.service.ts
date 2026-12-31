@@ -135,7 +135,11 @@ export async function publishItem(
           isDiscussion && storyParts > 1
             ? ` (+ ${storyParts - 1} Reply Utas)`
             : r.replyId
-              ? ' (+ Reply Link)'
+              ? item.link_mode === 'reply_media'
+                ? slideCount > 1
+                  ? ` (+ Reply Carousel ${slideCount} Foto & Link)`
+                  : ' (+ Reply Foto & Link)'
+                : ' (+ Reply Link)'
               : '';
         return `• <b>${label}:</b> ${linkPart}${replyNote}`;
       }),
