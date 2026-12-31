@@ -15,7 +15,10 @@ import {
   fetchThreadsConversation,
   type ThreadsConversationReply,
 } from '../publishers/threads.publisher.js';
-import { generateIncomingCommentReplyDraft } from './ai.service.js';
+import {
+  generateIncomingCommentReplyDraft,
+  resolveCommentPostKind,
+} from './ai.service.js';
 import {
   buildIncomingCommentKeyboard,
   buildMoreCommentsKeyboard,
@@ -207,15 +210,20 @@ export async function generateAndSaveCommentDraft(
   comment: IncomingComment,
   avoidPrevious?: string[],
 ): Promise<IncomingComment> {
-  const postTitle = comment.queue_items?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
-  const postType = comment.queue_items?.post_type ?? 'discussion';
-  const postCaption = comment.queue_items?.caption_threads ?? '';
-  const shopeeUrl = comment.queue_items?.shopee_url || null;
+  const qi = comment.queue_items;
+  const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
+  const postKind = resolveCommentPostKind(qi?.post_type, qi?.caption_style, qi?.thread_replies);
+  const postCaption = qi?.caption_threads ?? '';
+  const shopeeUrl = qi?.shopee_url || null;
 
   const draftText = await generateIncomingCommentReplyDraft({
     postTitle,
-    postType,
+    postKind,
     postCaption,
+    threadReplies: qi?.thread_replies ?? [],
+    originalPrice: qi?.original_price ?? null,
+    promoPrice: qi?.promo_price ?? null,
+    discountPercent: qi?.discount_percent ?? null,
     shopeeUrl,
     commenterUsername: comment.author_username,
     commentText: comment.comment_text,

@@ -5,6 +5,10 @@ import {
   syncIncomingComments,
   type SyncCommentsDeps,
 } from './comments.service.js';
+import {
+  buildIncomingCommentReplyPrompts,
+  resolveCommentPostKind,
+} from './ai.service.js';
 import type { BotSettings, PostLog } from '../types/index.js';
 
 function makeSettings(overrides?: Partial<BotSettings>): BotSettings {
@@ -104,5 +108,56 @@ describe('comments.service', () => {
     expect(res.errors).toEqual([]);
     expect(deps.fetchThreadsConversation).toHaveBeenCalledTimes(2);
     expect(insertedRows).toHaveLength(1);
+  });
+
+  it('tailors AI reply prompts accurately across all 4 post kinds (product, obrolan, spill, cerita)', () => {
+    expect(resolveCommentPostKind('product', 'santai', [])).toBe('product');
+    expect(resolveCommentPostKind('discussion', 'variatif', [])).toBe('obrolan');
+    expect(resolveCommentPostKind('discussion', 'santai', [])).toBe('spill');
+    expect(resolveCommentPostKind('discussion', 'to_the_point', ['Part 2'])).toBe('cerita');
+
+    // 1. Product post with price & link query
+    const prod = buildIncomingCommentReplyPrompts({
+      postTitle: 'Kipas Portable Mini',
+      postKind: 'product',
+      postCaption: 'Kipas angin mini awet',
+      originalPrice: 80_000,
+      promoPrice: 40_000,
+      discountPercent: 50,
+      shopeeUrl: 'https://s.shopee.co.id/kipas',
+      commenterUsername: 'rina',
+      commentText: 'Berapaan kak? Spill linknya dong',
+    });
+    expect(prod.shouldIncludeLink).toBe(true);
+    expect(prod.userPrompt).toContain('Rp80.000');
+    expect(prod.userPrompt).toContain('Rp40.000');
+    expect(prod.userPrompt).toContain('50%');
+
+    // 2. Spill post (asking for recommendations — never auto-inserts link, thanks recommender)
+    const spill = buildIncomingCommentReplyPrompts({
+      postTitle: 'Spill: Botol Minum',
+      postKind: 'spill',
+      postCaption: 'Ada rekomendasi botol minum 1L anti bocor?',
+      shopeeUrl: '',
+      commenterUsername: 'dina',
+      commentText: 'Coba merk X kak, linknya di sini...',
+    });
+    expect(spill.shouldIncludeLink).toBe(false);
+    expect(spill.systemPrompt).toContain('POST MINTA REKOMENDASI / SPILL');
+
+    // 3. Story thread with Parts 1-4 & Soft-Sell Link
+    const story = buildIncomingCommentReplyPrompts({
+      postTitle: 'Cerita: Beli Kipas Murah',
+      postKind: 'cerita',
+      postCaption: 'Bagian 1 hook 🧵👇',
+      threadReplies: ['Bagian 2 konflik', 'Bagian 3 pelajaran penting', 'Bagian 4 penutup'],
+      shopeeUrl: 'https://s.shopee.co.id/story-soft',
+      commenterUsername: 'budi',
+      commentText: 'Pelajaran bagian 3 relate banget! Link tokonya mana kak?',
+    });
+    expect(story.shouldIncludeLink).toBe(true);
+    expect(story.userPrompt).toContain('[1/4] Bagian 1 hook');
+    expect(story.userPrompt).toContain('[3/4] Bagian 3 pelajaran penting');
+    expect(story.userPrompt).toContain('[4/4] Bagian 4 penutup');
   });
 });

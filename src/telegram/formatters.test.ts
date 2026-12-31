@@ -282,11 +282,17 @@ describe('formatters & sanitization', () => {
       queue_items: {
         product_name: 'Kipas Portable Mini',
         post_type: 'product',
+        caption_style: 'variatif',
         shopee_url: 'https://s.shopee.co.id/abc',
+        original_price: 80_000,
+        promo_price: 45_000,
+        discount_percent: 44,
         caption_threads: 'Kipas mini',
+        thread_replies: [],
       },
     });
     expect(cmtHtml).toContain('Komentar Baru (#7)');
+    expect(cmtHtml).toContain('🛍️ Produk');
     expect(cmtHtml).toContain('@pembeli_pintar');
     expect(cmtHtml).toContain('&lt;3');
     const cmtKb = JSON.stringify(

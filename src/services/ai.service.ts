@@ -738,10 +738,27 @@ export async function generateReplySuggestions(
   };
 }
 
+export type CommentPostKind = 'product' | 'obrolan' | 'spill' | 'cerita';
+
+export function resolveCommentPostKind(
+  postType: 'product' | 'discussion' | undefined,
+  captionStyle: BotSettings['default_caption_style'] | undefined,
+  threadReplies?: string[] | null,
+): CommentPostKind {
+  if ((postType ?? 'product') === 'product') return 'product';
+  if (captionStyle === 'to_the_point' || (threadReplies?.length ?? 0) > 0) return 'cerita';
+  if (captionStyle === 'santai') return 'spill';
+  return 'obrolan';
+}
+
 export interface GenerateIncomingCommentReplyInput {
   postTitle: string;
-  postType: 'product' | 'discussion';
+  postKind: CommentPostKind;
   postCaption: string;
+  threadReplies?: string[];
+  originalPrice?: number | null;
+  promoPrice?: number | null;
+  discountPercent?: number | null;
   shopeeUrl?: string | null;
   commenterUsername: string;
   commentText: string;
@@ -751,45 +768,84 @@ export interface GenerateIncomingCommentReplyInput {
 const ASKING_FOR_LINK_RE =
   /(?:link|tautan|beli\s*(?:di|nya)?|toko|spill|checkout|co\b|keranjang|harga|berapa|dm|kirim|mau\s*beli|order|shopee)/i;
 
-/**
- * Generates a single warm, conversational Indonesian reply draft to an incoming comment
- * on our own Threads post. Automatically includes the product's Shopee URL ONLY when
- * it's a product post and the commenter is asking for a link/store/price.
- */
-export async function generateIncomingCommentReplyDraft(
-  input: GenerateIncomingCommentReplyInput,
-): Promise<string> {
-  const env = getEnv();
-  const client = getAIClient();
-
-  const shouldIncludeLink =
-    input.postType === 'product' &&
-    Boolean(input.shopeeUrl?.trim()) &&
-    ASKING_FOR_LINK_RE.test(input.commentText);
+export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentReplyInput): {
+  systemPrompt: string;
+  userPrompt: string;
+  shouldIncludeLink: boolean;
+} {
+  const hasShopeeUrl = Boolean(input.shopeeUrl?.trim());
+  const allowsLink = input.postKind === 'product' || input.postKind === 'cerita';
+  const shouldIncludeLink = allowsLink && hasShopeeUrl && ASKING_FOR_LINK_RE.test(input.commentText);
 
   const avoidList = (input.avoidPrevious ?? [])
     .map((s) => s.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .slice(-4);
 
+  const roleGuidanceMap: Record<CommentPostKind, string> = {
+    product:
+      'Konteks post ini adalah REKOMENDASI PRODUK SHOPEE. Jika penanya menanyakan harga/detail, gunakan informasi harga yang tersedia secara akurat dan ramah.',
+    obrolan:
+      'Konteks post ini adalah OBROLAN ORGANIK SANTAI (0% jualan). Balas akrab seperti teman ngobrol dan boleh lempar 1 pertanyaan balik singkat agar diskusi makin hidup.',
+    spill:
+      'Konteks post ini adalah POST MINTA REKOMENDASI / SPILL (posisi kamu sedang meminta masukan barang bagus dari netizen). Jika komentator ikut spill merk/produk/link andalannya, ucapkan terima kasih dengan antusias lalu tanyakan 1 detail pemakaian/keawetannya agar mereka senang membalas lagi. Jika komentator ikut nimbrung/ikut nyari juga, balas santai & ajak pantau kolom komentar bareng.',
+    cerita:
+      'Konteks post ini adalah UTAS CERITA BERSAMBUNG (4 bagian). Pahami keseluruhan alur cerita dari Bagian 1 sampai akhir, lalu balas dengan empatik, hangat, dan nyambung dengan bagian cerita yang sedang ditanggapi komentator.',
+  };
+
+  const linkInstruction = shouldIncludeLink
+    ? '- Komentator menanyakan link/produk/harga: jawab ramah & informatif lalu arahkan secara halus ke link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "cek langsung di sini ya 👇").'
+    : '- JANGAN jualan & JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).';
+
   const systemPrompt = [
     'Kamu adalah pemilik akun Threads "Chackout Hemat" yang ramah, santai, dan hangat saat membalas komentar netizen di postinganmu sendiri.',
+    roleGuidanceMap[input.postKind],
     'Aturan wajib:',
     '- Tulis HANYA 1 balasan singkat (1-2 kalimat, maks 220 karakter) berbahasa Indonesia kasual yang sangat natural seperti teman ngobrol.',
     '- Jangan pakai hashtag (#), jangan pakai sapaan kaku robotik, maks 1 emoji natural.',
-    shouldIncludeLink
-      ? '- Komentator menanyakan link/produk: jawab hangat & langsung arahkan ke link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat seperti "cek langsung di sini ya 👇").'
-      : '- JANGAN jualan & JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, ramah, atau lempar 1 pertanyaan balik singkat agar obrolan berlanjut (membantu engagement Threads).',
+    linkInstruction,
     '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
   ].join('\n');
 
-  const userLines = [
+  const kindLabelMap: Record<CommentPostKind, string> = {
+    product: 'Post Produk Shopee Affiliate',
+    obrolan: 'Post Diskusi / Obrolan Organik',
+    spill: 'Post Spill / Minta Rekomendasi',
+    cerita: 'Utas Cerita Bersambung',
+  };
+
+  const userLines: string[] = [
+    `Tipe post kita: ${kindLabelMap[input.postKind]}`,
     `Judul/Topik post kita: ${input.postTitle}`,
-    `Isi post kita: ${input.postCaption.slice(0, 400)}`,
+  ];
+
+  if (input.postKind === 'product') {
+    const priceBits = [
+      input.originalPrice ? `Harga normal: ${formatRupiah(input.originalPrice)}` : null,
+      input.promoPrice ? `Harga promo/sekarang: ${formatRupiah(input.promoPrice)}` : null,
+      input.discountPercent ? `Diskon: ${input.discountPercent}%` : null,
+    ].filter(Boolean);
+    if (priceBits.length > 0) {
+      userLines.push(`Info harga produk: ${priceBits.join(' | ')}`);
+    }
+  }
+
+  const extraParts = (input.threadReplies ?? []).map((p) => p.trim()).filter(Boolean);
+  if (input.postKind === 'cerita' && extraParts.length > 0) {
+    const allParts = [input.postCaption.trim(), ...extraParts].filter(Boolean);
+    userLines.push('Isi lengkap utas cerita kita:');
+    allParts.slice(0, 6).forEach((part, idx) => {
+      userLines.push(`[${idx + 1}/${allParts.length}] ${part.slice(0, 260)}`);
+    });
+  } else {
+    userLines.push(`Isi post kita: ${input.postCaption.slice(0, 450)}`);
+  }
+
+  userLines.push(
     '',
     `Komentar dari @${input.commenterUsername || 'netizen'}:`,
     `"${input.commentText.slice(0, 500)}"`,
-  ];
+  );
 
   if (avoidList.length > 0) {
     userLines.push(
@@ -799,6 +855,24 @@ export async function generateIncomingCommentReplyDraft(
     );
   }
 
+  return {
+    systemPrompt,
+    userPrompt: userLines.join('\n'),
+    shouldIncludeLink,
+  };
+}
+
+/**
+ * Generates a single warm, conversational Indonesian reply draft tailored to the exact post kind
+ * (Produk Affiliate, Obrolan Organik, Spill Rekomendasi, or Utas Cerita + optional Soft-Sell).
+ */
+export async function generateIncomingCommentReplyDraft(
+  input: GenerateIncomingCommentReplyInput,
+): Promise<string> {
+  const env = getEnv();
+  const client = getAIClient();
+  const { systemPrompt, userPrompt, shouldIncludeLink } = buildIncomingCommentReplyPrompts(input);
+
   try {
     const res = await client.chat.completions.create({
       model: env.NINEROUTER_CAPTION_MODEL,
@@ -806,7 +880,7 @@ export async function generateIncomingCommentReplyDraft(
       max_tokens: 180,
       messages: [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: userLines.join('\n') },
+        { role: 'user', content: userPrompt },
       ],
     });
 
@@ -817,7 +891,9 @@ export async function generateIncomingCommentReplyDraft(
     if (!body) {
       body = shouldIncludeLink
         ? 'Ini link produknya ya kak, semoga cocok 👇'
-        : 'Makasih banyak udah mampir & komen ya! Boleh banget share pengalamanmu juga 🙌';
+        : input.postKind === 'spill'
+          ? 'Wah makasih banyak udah spill kak! Itu pemakaiannya awet kah?'
+          : 'Makasih banyak udah mampir & komen ya! Boleh banget share pengalamanmu juga 🙌';
     }
 
     if (shouldIncludeLink && input.shopeeUrl) {
@@ -829,7 +905,9 @@ export async function generateIncomingCommentReplyDraft(
     if (shouldIncludeLink && input.shopeeUrl) {
       return fitCaptionWithUrl('Ini link produknya ya kak, bisa langsung cek di sini 👇', input.shopeeUrl, 480);
     }
-    return 'Makasih udah komen ya! Setuju banget sih 🙌';
+    return input.postKind === 'spill'
+      ? 'Makasih udah ikut spill rekomendasinya kak! Awet dipakai harian gak tuh?'
+      : 'Makasih udah komen ya! Setuju banget sih 🙌';
   }
 }
 

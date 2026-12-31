@@ -13,7 +13,7 @@ export interface UpsertIncomingCommentInput {
 }
 
 const SELECT_WITH_ITEM =
-  '*, queue_items(product_name, post_type, shopee_url, caption_threads)';
+  '*, queue_items(product_name, post_type, caption_style, shopee_url, original_price, promo_price, discount_percent, caption_threads, thread_replies)';
 
 /**
  * Inserts newly discovered Threads comments while ignoring any comment_id already recorded

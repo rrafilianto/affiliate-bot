@@ -294,7 +294,16 @@ export function buildReplyAssistKeyboard(sessionKey: string): InlineKeyboard {
 }
 
 export function formatIncomingCommentHtml(comment: IncomingComment): string {
-  const postTitle = comment.queue_items?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
+  const qi = comment.queue_items;
+  const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
+  const kindBadge =
+    (qi?.post_type ?? 'product') === 'product'
+      ? '🛍️ Produk'
+      : qi?.caption_style === 'to_the_point' || (qi?.thread_replies?.length ?? 0) > 0
+        ? '📖 Utas Cerita'
+        : qi?.caption_style === 'santai'
+          ? '🎯 Spill'
+          : '💬 Obrolan';
   const authorLabel = `@${escapeHtml(comment.author_username || 'netizen')}`;
   const postLink = comment.comment_permalink
     ? ` (<a href="${escapeHtml(comment.comment_permalink)}">Lihat di Threads</a>)`
@@ -303,7 +312,7 @@ export function formatIncomingCommentHtml(comment: IncomingComment): string {
 
   return [
     `💬 <b>Komentar Baru (#${comment.id})</b>${postLink}`,
-    `📌 Post: <b>${escapeHtml(postTitle.slice(0, 60))}</b>`,
+    `📌 Post [${kindBadge}]: <b>${escapeHtml(postTitle.slice(0, 55))}</b>`,
     `👤 <b>${authorLabel}:</b>`,
     `<blockquote>${escapeHtml(comment.comment_text.slice(0, 500))}</blockquote>`,
     '',

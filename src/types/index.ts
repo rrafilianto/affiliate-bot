@@ -159,7 +159,12 @@ export interface IncomingComment {
   queue_items?: {
     product_name: string;
     post_type: PostType;
+    caption_style: CaptionStyle;
     shopee_url: string;
+    original_price: number | null;
+    promo_price: number | null;
+    discount_percent: number | null;
     caption_threads: string;
+    thread_replies: string[];
   } | null;
 }
