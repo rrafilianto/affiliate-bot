@@ -98,7 +98,7 @@ export interface PostLog {
   metrics_updated_at: string | null;
   posted_at: string;
   created_at: string;
-  queue_items?: { product_name: string } | null;
+  queue_items?: { product_name: string; banner_public_url?: string } | null;
 }
 
 export interface AppToken {

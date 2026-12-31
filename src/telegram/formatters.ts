@@ -63,10 +63,21 @@ export function escapeHtml(input: string): string {
     .replaceAll('"', '&quot;');
 }
 
+export function isTextOnlyProduct(
+  item: Pick<QueueItem, 'post_type' | 'banner_public_url' | 'source_image_path'>,
+): boolean {
+  return (
+    (item.post_type ?? 'product') === 'product' &&
+    !item.banner_public_url?.trim() &&
+    !item.source_image_path?.trim()
+  );
+}
+
 export function buildDraftPreviewCaption(
   item: QueueItem,
   options?: { duplicateWarning?: string | null },
 ): string {
+  const textOnly = isTextOnlyProduct(item);
   const priceLine =
     item.promo_price && item.original_price && item.original_price > item.promo_price
       ? `<s>${formatRupiah(item.original_price)}</s> → <b>${formatRupiah(item.promo_price)}</b> (${item.discount_percent ?? 0}% OFF)`
@@ -74,16 +85,18 @@ export function buildDraftPreviewCaption(
         ? `<b>${formatRupiah(item.promo_price)}</b>`
         : '<i>Tanpa info harga</i>';
 
-  const extraCount = item.extra_image_public_urls?.length ?? 0;
+  const extraCount = textOnly ? 0 : (item.extra_image_public_urls?.length ?? 0);
   const lines = [
     `📝 <b>Preview Draft #${item.id}</b>`,
     `📦 <b>${escapeHtml(item.product_name)}</b>`,
     `💰 ${priceLine}`,
-    `🎨 Banner: <b>${getBannerStyleDisplay(item.banner_style)}</b> | 🔗 Posisi: <b>${getLinkModeDisplay(item.link_mode)}</b>`,
+    textOnly
+      ? `📝 Media: <b>Teks Only (Tanpa Gambar)</b> | 🔗 Link: <b>${getLinkModeDisplay(item.link_mode)}</b>`
+      : `🎨 Banner: <b>${getBannerStyleDisplay(item.banner_style)}</b> | 🔗 Posisi: <b>${getLinkModeDisplay(item.link_mode)}</b>`,
     `✍️ Caption: <b>${item.caption_style}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>`,
   ];
 
-  if (item.link_mode === 'reply_media') {
+  if (!textOnly && item.link_mode === 'reply_media') {
     lines.push('📝 <i>Post Utama = Teks Only • Foto/Carousel + Link terbit di Reply 1</i>');
   }
 
@@ -101,8 +114,9 @@ export function buildDraftPreviewCaption(
   lines.push('<b>Threads Caption:</b>');
 
   const headerHtml = `${lines.join('\n')}\n`;
-  // Safely budget plain caption text BEFORE escaping so HTML tags are never broken
-  const maxEscapedCaptionLen = Math.max(80, 1010 - headerHtml.length);
+  // Photo captions are capped at 1024 chars by Telegram; text-only previews have 4096 chars
+  const maxTotalLen = textOnly ? 3800 : 1010;
+  const maxEscapedCaptionLen = Math.max(80, maxTotalLen - headerHtml.length);
   let rawCaption = item.caption_threads;
   while (escapeHtml(rawCaption).length > maxEscapedCaptionLen && rawCaption.length > 20) {
     rawCaption = `${rawCaption.slice(0, Math.max(20, rawCaption.length - 15)).trim()}…`;
@@ -111,6 +125,23 @@ export function buildDraftPreviewCaption(
 }
 
 export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
+  const textOnly = isTextOnlyProduct(item);
+  if (textOnly) {
+    const nextLink: LinkMode = item.link_mode === 'caption' ? 'reply' : 'caption';
+    return new InlineKeyboard()
+      .text('✅ Masuk Antrean', `approve:${item.id}`)
+      .text('🚀 Post Sekarang', `postdraft:${item.id}`)
+      .row()
+      .text('🔄 Ubah Caption', `regen:${item.id}`)
+      .text(`🔗 Ke ${getLinkModeShortButton(nextLink)}`, `linkmode:${item.id}`)
+      .row()
+      .text(`✍️ Gaya: ${item.caption_style}`, `capstyle:${item.id}`)
+      .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `tag:${item.id}`)
+      .row()
+      .text('✏️ Edit Info', `editmenu:${item.id}`)
+      .text('❌ Batal', `cancel:${item.id}`);
+  }
+
   const nextBanner = getNextBannerStyle(item.banner_style);
   const nextBannerLabel = nextBanner === 'P' ? 'Polos (P)' : `Gaya ${nextBanner}`;
   const nextLink = getNextLinkMode(item.link_mode);
@@ -129,6 +160,12 @@ export function buildDraftKeyboard(item: QueueItem): InlineKeyboard {
     .text('✏️ Edit Info', `editmenu:${item.id}`)
     .row()
     .text('❌ Batal', `cancel:${item.id}`);
+}
+
+export function buildPendingProductNoPhotoKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('📝 Lanjut Tanpa Gambar', 'prod:noimg')
+    .text('❌ Batal', 'prod:cancel');
 }
 
 export function buildDiscussionPreviewHtml(item: QueueItem): string {
@@ -385,7 +422,7 @@ export function formatTemplateMessage(): string {
     '• Wajib diisi: <b>Nama</b> &amp; <b>Link</b>',
     '• Opsional: <b>Harga Asli</b>, <b>Harga Promo</b>, <b>Catatan</b> (bahan AI tulis caption)',
     '• <b>Carousel (2–10 foto):</b> Slide 1 otomatis jadi banner (harga/diskon), Slide 2 dst. tampil sebagai foto asli bersih.',
-    '• Boleh kirim <b>foto/album + caption format</b> sekaligus, atau kirim <b>teks format dulu</b> baru kirim foto/albumnya.',
+    '• <b>Foto bersifat opsional:</b> boleh kirim <b>foto/album + teks format</b> sekaligus, kirim <b>teks dulu lalu fotonya</b>, atau kirim <b>teks saja</b> lalu tap <b>📝 Lanjut Tanpa Gambar</b>.',
   ].join('\n');
 }
 
@@ -452,12 +489,14 @@ export function formatQueueListMessage(
         const softSellNote = item.shopee_url ? ' | 🛍️ Soft-Sell' : '';
         lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${softSellNote}`);
       } else {
+        const textOnly = isTextOnlyProduct(item);
         const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
         const disc = item.discount_percent ? ` (-${item.discount_percent}%)` : '';
-        const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+        const slideCount = textOnly ? 0 : 1 + (item.extra_image_public_urls?.length ?? 0);
         const carouselNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
+        const styleText = textOnly ? '📝 Teks Only' : `Gaya ${item.banner_style}`;
         lines.push(
-          `   💰 ${price}${disc} | Gaya ${item.banner_style} | ${getLinkModeShortButton(item.link_mode)} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
+          `   💰 ${price}${disc} | ${styleText} | ${getLinkModeShortButton(item.link_mode)} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${carouselNote}`,
         );
       }
     });
@@ -523,9 +562,11 @@ export function formatDigestMessage(
               : '💬 Obrolan Organik';
         lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
       } else {
+        const textOnly = isTextOnlyProduct(item);
         const price = item.promo_price ? formatRupiah(item.promo_price) : '-';
         const disc = item.discount_percent ? ` <b>(-${item.discount_percent}%)</b>` : '';
-        lines.push(`   💰 ${price}${disc} | Gaya ${item.banner_style} | ${getLinkModeShortButton(item.link_mode)}`);
+        const styleText = textOnly ? '📝 Teks Only' : `Gaya ${item.banner_style}`;
+        lines.push(`   💰 ${price}${disc} | ${styleText} | ${getLinkModeShortButton(item.link_mode)}`);
       }
     });
   }

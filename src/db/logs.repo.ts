@@ -83,7 +83,7 @@ export async function getAllLogsSince(days = 7): Promise<PostLog[]> {
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('post_logs')
-    .select('*, queue_items(product_name)')
+    .select('*, queue_items(product_name, banner_public_url)')
     .gte('posted_at', since)
     .order('posted_at', { ascending: false });
 

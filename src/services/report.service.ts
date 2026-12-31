@@ -89,12 +89,23 @@ export async function buildMorningDigestHtml(autoFill?: AutoFillResult): Promise
   return formatDigestMessage(projected, settings, totalQueued, autoFill);
 }
 
+function isTextOnlyProductLog(log: PostLog): boolean {
+  return (
+    (log.post_type ?? 'product') === 'product' &&
+    log.queue_items !== undefined &&
+    log.queue_items !== null &&
+    log.queue_items.banner_public_url !== undefined &&
+    log.queue_items.banner_public_url.trim() === ''
+  );
+}
+
 function getLogTypeLabel(log: PostLog): string {
   if ((log.post_type ?? 'product') === 'discussion') {
     if (log.caption_style === 'to_the_point') return '📖 Utas Cerita';
     if (log.caption_style === 'santai') return '🎯 Spill';
     return '💬 Obrolan';
   }
+  if (isTextOnlyProductLog(log)) return '🛍️ Produk (Teks)';
   return `🛍️ Produk (${log.banner_style})`;
 }
 
@@ -153,13 +164,15 @@ export function buildPerformanceReportData(
     ),
     byBannerStyle: aggregateBy(
       productAbLogs,
-      (l) => l.banner_style,
+      (l) => (isTextOnlyProductLog(l) ? 'TEXT' : l.banner_style),
       (k) =>
-        k === 'P'
-          ? 'Gaya P (Polos)'
-          : k === 'B'
-            ? 'Gaya B (Minimalis)'
-            : 'Gaya A (Kartu Promo)',
+        k === 'TEXT'
+          ? 'Teks Only (Tanpa Gambar)'
+          : k === 'P'
+            ? 'Gaya P (Polos)'
+            : k === 'B'
+              ? 'Gaya B (Minimalis)'
+              : 'Gaya A (Kartu Promo)',
     ),
     byLinkMode: aggregateBy(
       productAbLogs,

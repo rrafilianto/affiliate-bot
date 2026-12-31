@@ -5,8 +5,10 @@ import {
   buildDigestKeyboard,
   buildDiscussionKeyboard,
   buildDiscussionPreviewHtml,
+  buildDraftKeyboard,
   buildDraftPreviewCaption,
   buildIncomingCommentKeyboard,
+  buildPendingProductNoPhotoKeyboard,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
   buildReportKeyboard,
@@ -14,6 +16,7 @@ import {
   formatIncomingCommentHtml,
   formatQueueListMessage,
   formatReplyAssistHtml,
+  isTextOnlyProduct,
   nextDiscussionMode,
 } from './formatters.js';
 import { nextBannerStyle, nextLinkMode, renderSettingsMenu, type SettingsView } from './settings.menu.js';
@@ -315,5 +318,26 @@ describe('formatters & sanitization', () => {
     const repKb = JSON.stringify(buildReportKeyboard(14).inline_keyboard);
     expect(repKb).toContain('✓ 14 Hari');
     expect(repKb).toContain('rep:30');
+
+    // Verify text-only product preview & keyboard (no banner button, only reply/caption link toggle)
+    const textOnlyProd: QueueItem = {
+      ...discussionItem,
+      id: 77,
+      post_type: 'product',
+      shopee_url: 'https://s.shopee.co.id/textonly',
+      product_name: 'Kabel Data Type-C Fast Charging',
+      promo_price: 25_000,
+      source_image_path: '',
+      banner_image_path: '',
+      banner_public_url: '',
+      link_mode: 'reply',
+      caption_threads: 'Kabel Type-C 25rb ini awet banget dipakai setahun.',
+    };
+    expect(isTextOnlyProduct(textOnlyProd)).toBe(true);
+    expect(buildDraftPreviewCaption(textOnlyProd)).toContain('Teks Only (Tanpa Gambar)');
+    const textOnlyKb = JSON.stringify(buildDraftKeyboard(textOnlyProd).inline_keyboard);
+    expect(textOnlyKb).not.toContain('banner:77');
+    expect(textOnlyKb).toContain('Ke Caption');
+    expect(JSON.stringify(buildPendingProductNoPhotoKeyboard().inline_keyboard)).toContain('prod:noimg');
   });
 });

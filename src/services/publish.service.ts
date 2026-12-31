@@ -114,14 +114,18 @@ export async function publishItem(
     });
 
     const isDiscussion = item.post_type === 'discussion';
+    const isTextOnlyProd =
+      !isDiscussion && !item.banner_public_url?.trim() && !item.source_image_path?.trim();
     const storyParts = 1 + (item.thread_replies?.length ?? 0);
-    const slideCount = 1 + (item.extra_image_public_urls?.length ?? 0);
+    const slideCount = isTextOnlyProd ? 0 : 1 + (item.extra_image_public_urls?.length ?? 0);
     const mediaLabel = slideCount > 1 ? ` | 🖼 Carousel ${slideCount} foto` : '';
     const metaLine = isDiscussion
       ? storyParts > 1
         ? `📖 <b>Utas Cerita (${storyParts} bagian)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
         : `💬 <b>Post Diskusi (Teks)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
-      : `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`;
+      : isTextOnlyProd
+        ? `📝 <b>Produk Teks Only</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
+        : `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`;
 
     const lines = [
       `✅ <b>Berhasil Posting (${escapeHtml(triggerLabel)})</b>`,

@@ -71,6 +71,7 @@ import {
   buildDraftKeyboard,
   buildDraftPreviewCaption,
   buildIncomingCommentKeyboard,
+  buildPendingProductNoPhotoKeyboard,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
   buildReportKeyboard,
@@ -82,6 +83,7 @@ import {
   formatReplyAssistHtml,
   formatTemplateMessage,
   getDiscussionModeFromItem,
+  isTextOnlyProduct,
   nextDiscussionMode,
 } from './formatters.js';
 import {
@@ -570,6 +572,15 @@ async function processProductSubmission(
 async function refreshPreviewMessage(ctx: Context, item: QueueItem, newBannerBuffer?: Buffer): Promise<void> {
   const caption = buildDraftPreviewCaption(item);
   const keyboard = buildDraftKeyboard(item);
+
+  if (isTextOnlyProduct(item) && !newBannerBuffer) {
+    await ctx.editMessageText(caption, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+    return;
+  }
 
   if (newBannerBuffer) {
     await ctx.editMessageMedia(
@@ -1519,32 +1530,41 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               nextDiscount = priceRes.discountPercent;
             }
 
-            const settings = await getSettings();
-            const srcBuffer = await downloadImageFromStorage(item.source_image_path);
-            newBannerBuffer = await renderBannerPng({
-              productImageBuffer: srcBuffer,
-              productName: nextName,
-              originalPrice: nextOriginal,
-              promoPrice: nextPromo,
-              discountPercent: nextDiscount,
-              style: item.banner_style,
-              settings,
-            });
+            if (isTextOnlyProduct(item)) {
+              updated = await updateQueueItem(item.id, {
+                product_name: nextName,
+                original_price: nextOriginal,
+                promo_price: nextPromo,
+                discount_percent: nextDiscount,
+              });
+            } else {
+              const settings = await getSettings();
+              const srcBuffer = await downloadImageFromStorage(item.source_image_path);
+              newBannerBuffer = await renderBannerPng({
+                productImageBuffer: srcBuffer,
+                productName: nextName,
+                originalPrice: nextOriginal,
+                promoPrice: nextPromo,
+                discountPercent: nextDiscount,
+                style: item.banner_style,
+                settings,
+              });
 
-            const newPath = `rendered/${Date.now()}-${item.id}-${item.banner_style}.png`;
-            const uploaded = await uploadImageToStorage(newPath, newBannerBuffer, 'image/png');
-            const oldPath = item.banner_image_path;
+              const newPath = `rendered/${Date.now()}-${item.id}-${item.banner_style}.png`;
+              const uploaded = await uploadImageToStorage(newPath, newBannerBuffer, 'image/png');
+              const oldPath = item.banner_image_path;
 
-            updated = await updateQueueItem(item.id, {
-              product_name: nextName,
-              original_price: nextOriginal,
-              promo_price: nextPromo,
-              discount_percent: nextDiscount,
-              banner_image_path: uploaded.path,
-              banner_public_url: uploaded.publicUrl,
-            });
+              updated = await updateQueueItem(item.id, {
+                product_name: nextName,
+                original_price: nextOriginal,
+                promo_price: nextPromo,
+                discount_percent: nextDiscount,
+                banner_image_path: uploaded.path,
+                banner_public_url: uploaded.publicUrl,
+              });
 
-            await deleteStorageFiles([oldPath]);
+              await deleteStorageFiles([oldPath]);
+            }
           } else if (activeInput.field === 'softsell') {
             const existingReplies = (item.thread_replies ?? []).filter(
               (r) => !item.shopee_url || !r.includes(item.shopee_url),
@@ -1691,6 +1711,19 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 },
               )
               .catch(() => {});
+          } else if (isTextOnlyProduct(updated)) {
+            await ctx.api
+              .editMessageText(
+                activeInput.previewChatId,
+                activeInput.previewMessageId,
+                buildDraftPreviewCaption(updated),
+                {
+                  parse_mode: 'HTML',
+                  link_preview_options: { is_disabled: true },
+                  reply_markup: buildDraftKeyboard(updated),
+                },
+              )
+              .catch(() => {});
           } else {
             const previewCaption = buildDraftPreviewCaption(updated);
             const previewKb = buildDraftKeyboard(updated);
@@ -1766,9 +1799,12 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         `📦 ${escapeHtml(parsed.productName)}`,
         `💰 ${priceSummary}`,
         '',
-        'Sekarang kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto</b> untuk Carousel (berlaku 10 menit).',
+        'Kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto</b> untuk Carousel (berlaku 10 menit), atau tap tombol di bawah jika ingin post <b>tanpa gambar (Teks Only)</b>:',
       ].join('\n'),
-      { parse_mode: 'HTML' },
+      {
+        parse_mode: 'HTML',
+        reply_markup: buildPendingProductNoPhotoKeyboard(),
+      },
     );
   });
 
@@ -1791,6 +1827,106 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         pendingInputs.delete(userId);
         await ctx.answerCallbackQuery({ text: 'Input dibatalkan.' });
         await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      // 1a-prod. Optional text-only product submission (without photo)
+      if (data === 'prod:cancel') {
+        pendingSubmissions.delete(userId);
+        await ctx.answerCallbackQuery({ text: '❌ Pengiriman produk dibatalkan.' });
+        await ctx.deleteMessage().catch(() => {});
+        return;
+      }
+
+      if (data === 'prod:noimg' && chatId) {
+        const pending = pendingSubmissions.get(userId);
+        if (!pending || pending.expiresAt <= Date.now()) {
+          pendingSubmissions.delete(userId);
+          await ctx.answerCallbackQuery({
+            text: 'Data produk sudah kedaluwarsa. Kirim ulang teks format produknya ya.',
+            show_alert: true,
+          });
+          return;
+        }
+        const parsed = pending.parsed;
+        if (!parsed.productName || !parsed.shopeeUrl) {
+          pendingSubmissions.delete(userId);
+          await ctx.answerCallbackQuery({ text: 'Data produk tidak lengkap.', show_alert: true });
+          return;
+        }
+
+        pendingSubmissions.delete(userId);
+        await ctx.answerCallbackQuery({ text: '📝 Membuat draft produk Teks Only…' });
+        await ctx
+          .editMessageText('⏳ Sedang membuat caption (9Router) untuk produk tanpa gambar…')
+          .catch(() => {});
+
+        try {
+          const settings = await getSettings();
+          // Without an image, reply_media naturally falls back to reply (text main post + link in reply 1)
+          const linkMode: LinkMode =
+            settings.default_link_mode === 'caption' ? 'caption' : 'reply';
+          const captionStyle = settings.default_caption_style;
+          const useTopicTag = settings.default_use_topic_tag;
+
+          const captions = await generateAffiliateCaptions({
+            productName: parsed.productName,
+            originalPrice: parsed.originalPrice,
+            promoPrice: parsed.promoPrice,
+            discountPercent: parsed.discountPercent,
+            category: parsed.category,
+            shopeeUrl: parsed.shopeeUrl,
+            captionStyle,
+            linkMode,
+            useTopicTag,
+            settings,
+            extraHint: parsed.notes ?? undefined,
+          });
+
+          const duplicate = await findDuplicateShopeeUrl(parsed.shopeeUrl);
+          const duplicateWarning = duplicate
+            ? `Link ini mirip dengan #${duplicate.id} (status: ${duplicate.status}).`
+            : null;
+
+          const draft = await createQueueDraft({
+            telegram_user_id: userId,
+            telegram_chat_id: chatId,
+            post_type: 'product',
+            shopee_url: parsed.shopeeUrl,
+            product_name: parsed.productName,
+            original_price: parsed.originalPrice,
+            promo_price: parsed.promoPrice,
+            discount_percent: parsed.discountPercent,
+            category: parsed.category,
+            topic_tag: captions.topicTag,
+            source_image_path: '',
+            banner_image_path: '',
+            banner_public_url: '',
+            extra_image_paths: [],
+            extra_image_public_urls: [],
+            caption_threads: captions.threads,
+            caption_x: captions.x,
+            thread_replies: [],
+            banner_style: 'P',
+            link_mode: linkMode,
+            caption_style: captionStyle,
+            use_topic_tag: useTopicTag,
+          });
+
+          await ctx.editMessageText(buildDraftPreviewCaption(draft, { duplicateWarning }), {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildDraftKeyboard(draft),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx
+            .editMessageText(
+              `❌ Gagal membuat draft produk teks:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            )
+            .catch(() => {});
+        }
         return;
       }
 
@@ -2509,6 +2645,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             `✅ <b>Masuk Antrean (#${updated.id})</b>\n💬 ${escapeHtml(updated.product_name)}${partNote}\n🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}\n\n${escapeHtml(updated.caption_threads)}`,
             { parse_mode: 'HTML' },
           );
+        } else if (isTextOnlyProduct(updated)) {
+          await ctx.editMessageText(
+            `✅ <b>Masuk Antrean (#${updated.id})</b>\n📦 ${escapeHtml(updated.product_name)}\n📝 Teks Only (Tanpa Gambar) | 🔗 ${linkModeShortLabel(updated.link_mode)} | ✍️ ${updated.caption_style} | 🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}`,
+            { parse_mode: 'HTML', link_preview_options: { is_disabled: true } },
+          );
         } else {
           const slideCount = 1 + (updated.extra_image_public_urls?.length ?? 0);
           const mediaNote = slideCount > 1 ? ` | 🖼 ${slideCount} foto` : '';
@@ -2528,7 +2669,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         }
         draftSeenIdeas.delete(id);
         await ctx.answerCallbackQuery({ text: `🚀 Memposting #${id} sekarang…` });
-        if (queued.post_type === 'discussion') {
+        if (queued.post_type === 'discussion' || isTextOnlyProduct(queued)) {
           await ctx.editMessageText(`🚀 <b>Sedang diposting sekarang (#${id})…</b>`, {
             parse_mode: 'HTML',
           });
@@ -2553,6 +2694,10 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         await ctx.answerCallbackQuery({ text: `❌ Draft #${id} dibatalkan.` });
         if (item.post_type === 'discussion') {
           await ctx.editMessageText(`❌ <i>Draft diskusi #${id} dibatalkan &amp; dihapus.</i>`, {
+            parse_mode: 'HTML',
+          });
+        } else if (isTextOnlyProduct(item)) {
+          await ctx.editMessageText(`❌ <i>Draft produk teks #${id} dibatalkan &amp; dihapus.</i>`, {
             parse_mode: 'HTML',
           });
         } else {
@@ -2749,6 +2894,10 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       }
 
       if (action === 'banner') {
+        if (isTextOnlyProduct(item)) {
+          await ctx.answerCallbackQuery({ text: 'Draft ini mode Teks Only (tanpa gambar).' });
+          return;
+        }
         const nextStyle = nextBannerStyle(item.banner_style);
         await ctx.answerCallbackQuery({
           text: `🎨 Merender Gaya ${nextStyle} (${bannerStyleName(nextStyle)})…`,
@@ -2781,7 +2930,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       }
 
       if (action === 'linkmode') {
-        const nextMode = nextLinkMode(item.link_mode);
+        const nextMode: LinkMode = isTextOnlyProduct(item)
+          ? item.link_mode === 'caption'
+            ? 'reply'
+            : 'caption'
+          : nextLinkMode(item.link_mode);
         await ctx.answerCallbackQuery({
           text:
             nextMode === 'reply_media'

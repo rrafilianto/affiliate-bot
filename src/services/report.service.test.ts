@@ -60,21 +60,38 @@ describe('report.service analytics', () => {
         link_mode: 'reply_media',
         caption_style: 'santai',
         metrics: { views: 410, likes: 12, replies: 3, reposts: 1 },
-        queue_items: { product_name: 'Earbuds ANC Mini' },
+        queue_items: { product_name: 'Earbuds ANC Mini', banner_public_url: 'https://example.com/104.png' },
+      }),
+      makeLog({
+        id: 5,
+        queue_item_id: 105,
+        post_type: 'product',
+        banner_style: 'P',
+        link_mode: 'reply',
+        caption_style: 'variatif',
+        metrics: { views: 390, likes: 10, replies: 2, reposts: 0 },
+        queue_items: { product_name: 'Kabel Type-C 25rb', banner_public_url: '' },
       }),
     ];
 
-    const data = buildPerformanceReportData(logs, { days: 7, syncedCount: 4, syncErrors: [] });
+    const data = buildPerformanceReportData(logs, { days: 7, syncedCount: 5, syncErrors: [] });
 
     expect(data.byDiscussionMode.map((g) => g.label)).toEqual([
       '📖 Utas Cerita',
       '🎯 Spill Rekomendasi',
       '💬 Obrolan Organik',
     ]);
-    expect(data.byLinkMode.map((g) => g.label)).toEqual(['Foto + Link di Reply (Post Teks)']);
+    expect(data.byBannerStyle.map((g) => g.label)).toEqual([
+      'Gaya P (Polos)',
+      'Teks Only (Tanpa Gambar)',
+    ]);
+    expect(data.byLinkMode.map((g) => g.label)).toEqual([
+      'Foto + Link di Reply (Post Teks)',
+      'Link di Reply',
+    ]);
     // Product caption style should not include discussion logs
-    expect(data.byCaptionStyle).toHaveLength(1);
-    expect(data.byCaptionStyle[0].posts).toBe(1);
+    expect(data.byCaptionStyle).toHaveLength(2);
+    expect(data.byCaptionStyle.reduce((sum, g) => sum + g.posts, 0)).toBe(2);
 
     // Top 3 ordered by views: 101 (1200) -> 102 (650) -> 104 (410)
     expect(data.topPosts.map((p) => p.queueItemId)).toEqual([101, 102, 104]);
