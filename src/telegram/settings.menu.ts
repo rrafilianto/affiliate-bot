@@ -29,6 +29,7 @@ export type SettingInputField =
   | 'report_time'
   | 'timezone'
   | 'jitter'
+  | 'comment_days'
   | 'accent_color'
   | 'no_discount_badge'
   | 'prompt_santai'
@@ -55,6 +56,12 @@ export const TIMEZONE_PRESETS: Array<{ label: string; tz: string }> = [
 ];
 
 export const JITTER_PRESETS = [0, 5, 10, 15];
+export const COMMENT_INTERVAL_PRESETS: Array<{ label: string; hours: number }> = [
+  { label: 'OFF', hours: 0 },
+  { label: '2 jam', hours: 2 },
+  { label: '3 jam', hours: 3 },
+  { label: '6 jam', hours: 6 },
+];
 
 function shortTzLabel(tz: string): string {
   if (tz === 'Asia/Jakarta') return 'WIB (Asia/Jakarta)';
@@ -73,6 +80,13 @@ export function renderSettingsMenu(
   view: SettingsView = 'main',
 ): { html: string; keyboard: InlineKeyboard } {
   if (view === 'schedule') {
+    const cmtInterval = settings.comment_check_interval_hours ?? 2;
+    const cmtDays = settings.comment_lookback_days ?? 7;
+    const cmtLabel =
+      cmtInterval > 0
+        ? `Tiap ${cmtInterval} jam (${cmtDays} hari terakhir, tenang 23:00–07:00)`
+        : 'OFF (manual via /komen saja)';
+
     const html = [
       '⏰ <b>Pengaturan Jadwal &amp; Timezone</b>',
       '',
@@ -81,6 +95,7 @@ export function renderSettingsMenu(
       `• Jam Post: <b>${escapeHtml(settings.post_times.join(', '))}</b>`,
       `• Report Harian: <b>${escapeHtml(settings.report_time)}</b>`,
       `• Random Jitter: <b>±${settings.schedule_jitter_minutes} menit</b>`,
+      `• Monitor Komentar: <b>${escapeHtml(cmtLabel)}</b>`,
       '',
       '<i>Pilih preset 1× tap atau klik Edit untuk ubah jam (cron otomatis reload).</i>',
     ].join('\n');
@@ -96,10 +111,18 @@ export function renderSettingsMenu(
       const active = settings.schedule_jitter_minutes === j ? '✓ ' : '';
       kb.text(`${active}Jitter ${j}m`, `set:jitter:${j}`);
     }
+    kb.row();
+
+    for (const preset of COMMENT_INTERVAL_PRESETS) {
+      const active = cmtInterval === preset.hours ? '✓ ' : '';
+      kb.text(`${active}💬 ${preset.label}`, `set:cmt_int:${preset.hours}`);
+    }
     kb.row()
       .text('✏️ Jam Post', 'set:input:post_times')
       .text('✏️ Digest', 'set:input:digest_time')
       .text('✏️ Report', 'set:input:report_time')
+      .row()
+      .text(`✏️ Rentang Komen (${cmtDays}h)`, 'set:input:comment_days')
       .row()
       .text('⬅️ Kembali', 'set:view:main')
       .text('❌ Tutup', 'ui:close');
@@ -263,11 +286,16 @@ export function renderSettingsMenu(
   }
 
   // Main overview
+  const cmtInterval = settings.comment_check_interval_hours ?? 2;
+  const cmtDays = settings.comment_lookback_days ?? 7;
+  const cmtSummary = cmtInterval > 0 ? `Tiap ${cmtInterval}j (${cmtDays}h, tenang 23–07)` : 'OFF';
+
   const html = [
     '⚙️ <b>Pengaturan Bot</b>',
     '',
     `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
     `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
+    `💬 <b>Cek Komentar:</b> ${escapeHtml(cmtSummary)}`,
     `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${settings.default_link_mode}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b> | Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b> | Auto-Fill: <b>${settings.auto_fill_morning_slots !== false ? 'ON' : 'OFF'}</b>`,
     `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     '',
@@ -319,6 +347,12 @@ export function getSettingInputPrompt(field: SettingInputField): {
       return {
         promptHtml:
           '🎲 <b>Ubah Random Jitter (Menit)</b>\nKetik angka bulat antara <code>0</code> sampai <code>60</code>.\nContoh: <code>10</code>',
+        returnView: 'schedule',
+      };
+    case 'comment_days':
+      return {
+        promptHtml:
+          '💬 <b>Ubah Rentang Hari Scan Komentar</b>\nKetik angka bulat antara <code>1</code> sampai <code>30</code> hari terakhir (default <code>7</code>).\nContoh: <code>7</code> atau <code>14</code>',
         returnView: 'schedule',
       };
     case 'accent_color':

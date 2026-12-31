@@ -1,5 +1,5 @@
 import { InlineKeyboard } from 'grammy';
-import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, QueueItem } from '../types/index.js';
+import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, IncomingComment, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
 import type { ReplyAssistResult } from '../services/ai.service.js';
 import type { AutoFillResult } from '../services/autofill.service.js';
@@ -293,6 +293,40 @@ export function buildReplyAssistKeyboard(sessionKey: string): InlineKeyboard {
     .text('❌ Tutup', 'ui:close');
 }
 
+export function formatIncomingCommentHtml(comment: IncomingComment): string {
+  const postTitle = comment.queue_items?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
+  const authorLabel = `@${escapeHtml(comment.author_username || 'netizen')}`;
+  const postLink = comment.comment_permalink
+    ? ` (<a href="${escapeHtml(comment.comment_permalink)}">Lihat di Threads</a>)`
+    : '';
+  const draft = (comment.ai_draft_reply ?? '').trim() || '(Belum ada draf balasan)';
+
+  return [
+    `💬 <b>Komentar Baru (#${comment.id})</b>${postLink}`,
+    `📌 Post: <b>${escapeHtml(postTitle.slice(0, 60))}</b>`,
+    `👤 <b>${authorLabel}:</b>`,
+    `<blockquote>${escapeHtml(comment.comment_text.slice(0, 500))}</blockquote>`,
+    '',
+    '🤖 <b>Draf Balasan AI:</b>',
+    `<pre>${escapeHtml(draft.slice(0, 495))}</pre>`,
+  ].join('\n');
+}
+
+export function buildIncomingCommentKeyboard(comment: IncomingComment): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('✅ Kirim Balasan', `cmt:send:${comment.id}`)
+    .text('🔄 Ganti Draf', `cmt:regen:${comment.id}`)
+    .row()
+    .text('✏️ Edit Balasan', `cmt:edit:${comment.id}`)
+    .text('❌ Abaikan', `cmt:ignore:${comment.id}`);
+}
+
+export function buildMoreCommentsKeyboard(nextBatchSize: number): InlineKeyboard {
+  return new InlineKeyboard()
+    .text(`📥 Muat ${nextBatchSize} Berikutnya`, 'cmt:more')
+    .text('❌ Tutup', 'ui:close');
+}
+
 export function formatTemplateMessage(): string {
   return [
     '📋 <b>Format Pengiriman Produk (Tap untuk Copy)</b>',
@@ -327,6 +361,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /diskusi — Generate post organik sesuai tren (bisa <code>/diskusi topik</code>, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> untuk utas bersambung)',
     '• /stok — Generate 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 skincare</code>)',
     '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau kirim screenshot + caption <code>/balas</code>)',
+    '• /komen — Scan &amp; balas komentar masuk di postinganmu (juga dicek otomatis tiap 2–3 jam di luar jam tenang 23:00–07:00)',
     '• /antrean — Lihat daftar antrean & hapus item',
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',

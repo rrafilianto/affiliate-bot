@@ -17,6 +17,8 @@ const mockSettings: BotSettings = {
   default_use_topic_tag: false,
   smart_queue_mixing: true,
   auto_fill_morning_slots: true,
+  comment_check_interval_hours: 2,
+  comment_lookback_days: 7,
   watermark_text: '@radardiskon_id',
   accent_color: '#EE4D2D',
   no_discount_badge: 'REKOMENDASI',

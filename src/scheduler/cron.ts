@@ -5,6 +5,12 @@ import { getSettings } from '../db/settings.repo.js';
 import { publishNextFromQueue } from '../services/publish.service.js';
 import { buildMorningDigestHtml, syncInsightsAndBuildReportHtml } from '../services/report.service.js';
 import { autoFillMissingSlotsForToday, type AutoFillResult } from '../services/autofill.service.js';
+import {
+  DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
+  deliverPendingCommentsToTelegram,
+  isWithinQuietHours,
+  syncIncomingComments,
+} from '../services/comments.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
 import { getAppToken } from '../db/tokens.repo.js';
@@ -26,6 +32,8 @@ function scheduleSignature(settings: {
   post_times: string[];
   report_time: string;
   schedule_jitter_minutes: number;
+  comment_check_interval_hours?: number;
+  comment_lookback_days?: number;
 }): string {
   return JSON.stringify([
     settings.timezone,
@@ -33,6 +41,8 @@ function scheduleSignature(settings: {
     settings.post_times,
     settings.report_time,
     settings.schedule_jitter_minutes,
+    settings.comment_check_interval_hours ?? 2,
+    settings.comment_lookback_days ?? 7,
   ]);
 }
 
@@ -237,6 +247,40 @@ export class DynamicScheduler {
     );
     this.tasks.push(cleanupTask);
 
+    // 5b. Incoming Threads comments monitor (every N hours, skipping quiet hours 23:00-06:59)
+    const commentInterval = settings.comment_check_interval_hours ?? 2;
+    if (commentInterval > 0 && env.ENABLE_THREADS) {
+      const commentTask = cron.schedule(
+        `0 */${commentInterval} * * *`,
+        async () => {
+          if (isWithinQuietHours(new Date(), tz, 23, 7)) {
+            console.log(`[cron:comments] Jam tenang (23:00–07:00 ${tz}), skip cek komentar.`);
+            return;
+          }
+          try {
+            const syncRes = await syncIncomingComments();
+            const delivRes = await deliverPendingCommentsToTelegram(
+              this.bot,
+              env.TELEGRAM_ADMIN_CHAT_ID,
+              {
+                maxBatch: DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
+                includeAlreadyNotified: false,
+              },
+            );
+            if (syncRes.newCommentsInserted > 0 || delivRes.sentCount > 0) {
+              console.log(
+                `[cron:comments] Scan ${syncRes.scannedPosts} post: +${syncRes.newCommentsInserted} baru, kirim ${delivRes.sentCount} notif (sisa ${delivRes.remainingUnnotified}).`,
+              );
+            }
+          } catch (err) {
+            console.error('[cron:comments] error:', err);
+          }
+        },
+        { timezone: tz },
+      );
+      this.tasks.push(commentTask);
+    }
+
     // 6. Watch for direct Supabase Table Editor changes to schedule/timezone every 5 minutes
     if (!this.watcherTask) {
       this.watcherTask = cron.schedule('*/5 * * * *', async () => {
@@ -254,7 +298,7 @@ export class DynamicScheduler {
     }
 
     console.log(
-      `[scheduler] Aktif (${tz}): digest=${settings.digest_time}, posts=[${settings.post_times.join(', ')}] (jitter 0-${jitterMax}m), report=${settings.report_time}`,
+      `[scheduler] Aktif (${tz}): digest=${settings.digest_time}, posts=[${settings.post_times.join(', ')}] (jitter 0-${jitterMax}m), report=${settings.report_time}, comments=${commentInterval > 0 ? `tiap ${commentInterval}j (${settings.comment_lookback_days ?? 7}h)` : 'OFF'}`,
     );
   }
 }

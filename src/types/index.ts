@@ -28,6 +28,8 @@ export interface BotSettings {
   default_use_topic_tag: boolean;
   smart_queue_mixing: boolean;
   auto_fill_morning_slots: boolean;
+  comment_check_interval_hours: number;
+  comment_lookback_days: number;
   watermark_text: string;
   accent_color: string;
   no_discount_badge: string;
@@ -132,4 +134,32 @@ export interface PublishResult {
   publishedReplyCount?: number;
   partialWarning?: string | null;
   remainingReplies?: string[];
+}
+
+export type CommentStatus = 'pending' | 'replied' | 'ignored';
+
+export interface IncomingComment {
+  id: number;
+  comment_id: string;
+  root_post_id: string;
+  queue_item_id: number | null;
+  parent_comment_id: string | null;
+  author_username: string;
+  comment_text: string;
+  comment_permalink: string | null;
+  comment_timestamp: string | null;
+  ai_draft_reply: string | null;
+  status: CommentStatus;
+  notified_at: string | null;
+  replied_at: string | null;
+  reply_post_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+  queue_items?: {
+    product_name: string;
+    post_type: PostType;
+    shopee_url: string;
+    caption_threads: string;
+  } | null;
 }

@@ -14,6 +14,18 @@ import {
   updateQueueItem,
 } from '../db/queue.repo.js';
 import {
+  getIncomingCommentById,
+  updateIncomingComment,
+} from '../db/comments.repo.js';
+import { replyToThreadsComment } from '../publishers/threads.publisher.js';
+import {
+  DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
+  deliverPendingCommentsToTelegram,
+  formatCommentSyncErrorSummary,
+  generateAndSaveCommentDraft,
+  syncIncomingComments,
+} from '../services/comments.service.js';
+import {
   deleteStorageFiles,
   downloadImageFromStorage,
   uploadImageToStorage,
@@ -58,11 +70,13 @@ import {
   buildDraftEditKeyboard,
   buildDraftKeyboard,
   buildDraftPreviewCaption,
+  buildIncomingCommentKeyboard,
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
   discussionModeToCaptionStyle,
   escapeHtml,
   formatHelpMessage,
+  formatIncomingCommentHtml,
   formatQueueListMessage,
   formatReplyAssistHtml,
   formatTemplateMessage,
@@ -116,6 +130,14 @@ type PendingInputState =
     }
   | {
       kind: 'reply_assist';
+      promptMessageId: number;
+      expiresAt: number;
+    }
+  | {
+      kind: 'comment_reply_edit';
+      commentDbId: number;
+      previewChatId: number;
+      previewMessageId: number;
       promptMessageId: number;
       expiresAt: number;
     };
@@ -780,6 +802,53 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     });
   });
 
+  // /komen — scan recent Threads posts (default 7 days) & display up to 10 pending comments to reply
+  bot.command('komen', async (ctx) => {
+    const wait = await ctx.reply(
+      '💬 Sedang memindai komentar baru di postingan Threads terakhirmu…',
+    );
+    try {
+      const syncRes = await syncIncomingComments();
+      const delivRes = await deliverPendingCommentsToTelegram(bot, ctx.chat.id, {
+        maxBatch: DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
+        includeAlreadyNotified: true,
+      });
+
+      const errNote = formatCommentSyncErrorSummary(syncRes.errors);
+      if (delivRes.sentCount === 0) {
+        const manualNote =
+          syncRes.markedManualReplied > 0
+            ? `\n<i>(${syncRes.markedManualReplied} komentar terdeteksi sudah kamu balas langsung di aplikasi Threads.)</i>`
+            : '';
+        await ctx.api.editMessageText(
+          ctx.chat.id,
+          wait.message_id,
+          `✅ Tidak ada komentar yang menunggu balasan (scan <b>${syncRes.scannedPosts} post</b> dalam ${syncRes.lookbackDays} hari terakhir).${manualNote}${errNote}`,
+          { parse_mode: 'HTML' },
+        );
+      } else {
+        await ctx.api
+          .editMessageText(
+            ctx.chat.id,
+            wait.message_id,
+            `💬 Scan selesai (<b>${syncRes.scannedPosts} post</b>, ${syncRes.lookbackDays} hari terakhir): menampilkan <b>${delivRes.sentCount} komentar</b>.${errNote}`,
+            { parse_mode: 'HTML' },
+          )
+          .catch(() => {});
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await ctx.api
+        .editMessageText(
+          ctx.chat.id,
+          wait.message_id,
+          `❌ Gagal memindai komentar Threads:\n<code>${escapeHtml(msg)}</code>`,
+          { parse_mode: 'HTML' },
+        )
+        .catch(() => {});
+    }
+  });
+
   // /batal — cancel any active conversational input
   bot.command('batal', async (ctx) => {
     const active = pendingInputs.get(ctx.from!.id);
@@ -1006,6 +1075,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await updateSettings({ schedule_jitter_minutes: Number(value) });
           scheduleChanged = true;
           break;
+        case 'comment_interval':
+          await updateSettings({ comment_check_interval_hours: Number(value) });
+          scheduleChanged = true;
+          break;
+        case 'comment_days':
+          await updateSettings({ comment_lookback_days: Number(value) });
+          scheduleChanged = true;
+          break;
         case 'banner': {
           const v = value.toUpperCase();
           if (v !== 'A' && v !== 'B' && v !== 'P') {
@@ -1225,6 +1302,54 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
+      if (activeInput.kind === 'comment_reply_edit') {
+        try {
+          const cleanReply = text.trim().slice(0, 495);
+          if (!cleanReply) {
+            await ctx.reply('⚠️ Teks balasan tidak boleh kosong. Ketik ulang atau tekan Batal.', {
+              reply_markup: buildCancelInputKeyboard(),
+            });
+            return;
+          }
+
+          const comment = await getIncomingCommentById(activeInput.commentDbId);
+          if (!comment || comment.status !== 'pending') {
+            pendingInputs.delete(userId);
+            await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+            await ctx.reply('⚠️ Komentar sudah diproses atau tidak ditemukan.');
+            return;
+          }
+
+          const updated = await updateIncomingComment(comment.id, { ai_draft_reply: cleanReply });
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+
+          await ctx.api
+            .editMessageText(
+              activeInput.previewChatId,
+              activeInput.previewMessageId,
+              formatIncomingCommentHtml(updated),
+              {
+                parse_mode: 'HTML',
+                link_preview_options: { is_disabled: true },
+                reply_markup: buildIncomingCommentKeyboard(updated),
+              },
+            )
+            .catch(() => {});
+
+          await ctx.reply(
+            `✅ Draf balasan komentar <b>#${updated.id}</b> diperbarui! Klik <b>✅ Kirim Balasan</b> di atas jika sudah oke.`,
+            { parse_mode: 'HTML' },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(`❌ Gagal update draf balasan:\n<code>${escapeHtml(msg)}</code>`, {
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+
       if (activeInput.kind === 'setting') {
         try {
           const settings = await getSettings();
@@ -1254,6 +1379,10 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               break;
             case 'jitter':
               await updateSettings({ schedule_jitter_minutes: Number(text) });
+              scheduleChanged = true;
+              break;
+            case 'comment_days':
+              await updateSettings({ comment_lookback_days: Number(text) });
               scheduleChanged = true;
               break;
             case 'accent_color':
@@ -1676,6 +1805,131 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
+      // 1a2. Incoming Threads comment actions (cmt:more, cmt:send:<id>, cmt:regen:<id>, cmt:edit:<id>, cmt:ignore:<id>)
+      if (data.startsWith('cmt:')) {
+        const [, cmtAction, cmtIdStr] = data.split(':');
+
+        if (cmtAction === 'more' && chatId) {
+          await ctx.answerCallbackQuery({ text: '📥 Memuat komentar berikutnya…' });
+          await ctx.deleteMessage().catch(() => {});
+          const delivRes = await deliverPendingCommentsToTelegram(bot, chatId, {
+            maxBatch: DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
+            includeAlreadyNotified: false,
+          });
+          if (delivRes.sentCount === 0) {
+            await ctx.api.sendMessage(chatId, '✅ Semua komentar baru sudah ditampilkan.');
+          }
+          return;
+        }
+
+        const cmtId = Number(cmtIdStr);
+        if (!Number.isInteger(cmtId) || cmtId <= 0) {
+          await ctx.answerCallbackQuery({ text: 'ID komentar tidak valid.' });
+          return;
+        }
+
+        const comment = await getIncomingCommentById(cmtId);
+        if (!comment) {
+          await ctx.answerCallbackQuery({ text: 'Komentar tidak ditemukan.' });
+          return;
+        }
+        if (comment.status !== 'pending') {
+          await ctx.answerCallbackQuery({
+            text: `Komentar #${cmtId} sudah berstatus "${comment.status}".`,
+            show_alert: true,
+          });
+          return;
+        }
+
+        if (cmtAction === 'ignore') {
+          await updateIncomingComment(cmtId, { status: 'ignored' });
+          await ctx.answerCallbackQuery({ text: `❌ Komentar #${cmtId} diabaikan.` });
+          await ctx.editMessageText(
+            `❌ <i>Komentar #${cmtId} dari @${escapeHtml(comment.author_username || 'netizen')} diabaikan.</i>`,
+            { parse_mode: 'HTML' },
+          );
+          return;
+        }
+
+        if (cmtAction === 'regen') {
+          await ctx.answerCallbackQuery({ text: '🔄 Merangkai draf balasan baru…' });
+          const updated = await generateAndSaveCommentDraft(
+            comment,
+            comment.ai_draft_reply ? [comment.ai_draft_reply] : undefined,
+          );
+          await ctx.editMessageText(formatIncomingCommentHtml(updated), {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildIncomingCommentKeyboard(updated),
+          });
+          return;
+        }
+
+        if (cmtAction === 'edit' && chatId && messageId) {
+          await ctx.answerCallbackQuery();
+          const prev = pendingInputs.get(userId);
+          if (prev) {
+            await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+          }
+          const sent = await ctx.api.sendMessage(
+            chatId,
+            `✏️ <b>Edit Balasan untuk @${escapeHtml(comment.author_username || 'netizen')} (#${comment.id})</b>\nKetik teks balasan yang ingin kamu kirim (maks 495 karakter):`,
+            {
+              parse_mode: 'HTML',
+              reply_markup: buildCancelInputKeyboard(),
+            },
+          );
+          pendingInputs.set(userId, {
+            kind: 'comment_reply_edit',
+            commentDbId: comment.id,
+            previewChatId: chatId,
+            previewMessageId: messageId,
+            promptMessageId: sent.message_id,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return;
+        }
+
+        if (cmtAction === 'send') {
+          const replyText = (comment.ai_draft_reply ?? '').trim();
+          if (!replyText) {
+            await ctx.answerCallbackQuery({
+              text: 'Draf balasan kosong. Tap Ganti Draf atau Edit dulu.',
+              show_alert: true,
+            });
+            return;
+          }
+          await ctx.answerCallbackQuery({ text: '📤 Mengirim balasan ke Threads…' });
+          try {
+            const sent = await replyToThreadsComment(comment.comment_id, replyText);
+            await updateIncomingComment(comment.id, {
+              status: 'replied',
+              replied_at: new Date().toISOString(),
+              reply_post_id: sent.replyId,
+              last_error: null,
+            });
+            const linkHtml = sent.permalink
+              ? `\n🔗 <a href="${escapeHtml(sent.permalink)}">Lihat Balasan di Threads</a>`
+              : '';
+            await ctx.editMessageText(
+              `✅ <b>Balasan Terkirim (#${comment.id})</b> ke <b>@${escapeHtml(comment.author_username || 'netizen')}</b>${linkHtml}\n\n<pre>${escapeHtml(replyText)}</pre>`,
+              {
+                parse_mode: 'HTML',
+                link_preview_options: { is_disabled: true },
+              },
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await updateIncomingComment(comment.id, { last_error: msg }).catch(() => {});
+            await ctx.reply(
+              `❌ Gagal kirim balasan komentar #${comment.id}:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+          return;
+        }
+      }
+
       // 1b. Interactive /trending buttons (trend:<niche>, trend:refresh:<niche>, trend:discuss|spill|story:<niche>)
       if (data.startsWith('trend:')) {
         const parts = data.split(':');
@@ -2000,6 +2254,17 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await updateSettings({ schedule_jitter_minutes: mins });
           await onSettingsChanged();
           await ctx.answerCallbackQuery({ text: `🎲 Jitter → ±${mins} menit` });
+          await editMenuView('schedule');
+          return;
+        }
+
+        if (subAction === 'cmt_int') {
+          const hours = Number(arg);
+          await updateSettings({ comment_check_interval_hours: hours });
+          await onSettingsChanged();
+          await ctx.answerCallbackQuery({
+            text: hours > 0 ? `💬 Cek Komentar → tiap ${hours} jam` : '💬 Cek Komentar otomatis → OFF',
+          });
           await editMenuView('schedule');
           return;
         }

@@ -33,6 +33,7 @@ async function main(): Promise<void> {
       { command: 'diskusi', description: 'Buat post diskusi, spill, atau utas cerita' },
       { command: 'stok', description: 'Buat 3-6 draft organik sekaligus (/stok 3)' },
       { command: 'balas', description: 'Asisten balas cepat post Threads (teks/SS)' },
+      { command: 'komen', description: 'Scan & balas komentar masuk Threads' },
       { command: 'antrean', description: 'Lihat daftar antrean aktif & item gagal' },
       { command: 'postnow', description: 'Posting 1 item teratas sekarang' },
       { command: 'report', description: 'Laporan performa & perbandingan A/B' },

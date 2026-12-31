@@ -18,6 +18,7 @@ Bot affiliate Shopee berbasis **Node.js + TypeScript** yang berjalan di VPS meng
   - Menggunakan **YouTube Data API v3** (gratis) + **Google Trends Indonesia RSS** (gratis tanpa API key) lalu dirangkum oleh AI 9Router menjadi daftar produk yang lagi ramai dibahas 7 hari terakhir lengkap dengan tombol shortcut niche & cache 15 menit.
   - Perintah `/stok [1-6] [topik]` langsung membuat beberapa draft organik sekaligus (rotasi Obrolan, Spill, & Utas Cerita dari produk berbeda) lengkap dengan tombol **`✅ Masuk Antrean Semua`**, dan tiap draft `/diskusi` mendukung tombol **`🔄 Ganti Produk/Ide`** serta **`🎯 Ganti Topik`** manual.
   - Perintah `/balas` (**Asisten Balas Cepat**): kirim teks atau screenshot post Threads orang lain → AI menghasilkan 3 opsi balasan siap tap-copy (**Santai**, **Lucu/Witty**, **Membantu/Solusi**, mendukung sisip link halus di opsi ke-3 bila disertakan).
+  - Perintah `/komen` (**Monitor & Balas Komentar Masuk**): cek otomatis tiap 2–3 jam (jam aktif `07:00–23:00`, post 7 hari terakhir, maks 10 notif per siklus & sisanya aman ke siklus berikutnya) → AI siapkan draf balasan + tombol **`✅ Kirim Balasan`** / **`🔄 Ganti Draf`** / **`✏️ Edit`** / **`❌ Abaikan`**.
 - **Auto Caption & Auto Banner:**
   - Caption Threads & X dibuat otomatis oleh **9Router** (`OpenAI-compatible`) menggunakan prompt dinamis di Supabase.
   - Banner dirender ringan (`satori` + `@resvg/resvg-js` + `sharp`, aksen Shopee `#EE4D2D`) dengan 3 pilihan gaya:

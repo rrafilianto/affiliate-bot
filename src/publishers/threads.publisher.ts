@@ -435,6 +435,7 @@ export interface ThreadsAccessTestResult {
   username?: string;
   tokenDaysLeft?: number | null;
   publishPermissionOk?: boolean;
+  readRepliesPermissionOk?: boolean;
   postQuotaUsed?: number;
   postQuotaTotal?: number;
   replyQuotaUsed?: number;
@@ -442,6 +443,138 @@ export interface ThreadsAccessTestResult {
   insightsPermissionOk?: boolean;
   warnings: string[];
   error?: string;
+}
+
+export interface ThreadsConversationReply {
+  id: string;
+  text?: string;
+  username?: string;
+  permalink?: string;
+  timestamp?: string;
+  is_reply?: boolean;
+  has_replies?: boolean;
+  hide_status?: string;
+  replied_to?: { id?: string };
+}
+
+let cachedOwnerProfile: { userId: string; username: string | null; expiresAt: number } | null = null;
+
+async function resolveOwnerProfile(
+  accessToken: string,
+  fallbackUserId: string,
+): Promise<{ userId: string; username: string | null }> {
+  if (cachedOwnerProfile && cachedOwnerProfile.expiresAt > Date.now()) {
+    return { userId: cachedOwnerProfile.userId, username: cachedOwnerProfile.username };
+  }
+  const meUrl = new URL(`${THREADS_API_BASE}/me`);
+  meUrl.searchParams.set('fields', 'id,username');
+  meUrl.searchParams.set('access_token', accessToken);
+  const me = await threadsFetch<{ id: string; username?: string }>(meUrl.toString());
+  const profile = {
+    userId: me.id || fallbackUserId,
+    username: me.username?.trim() || null,
+    expiresAt: Date.now() + 60 * 60 * 1000,
+  };
+  cachedOwnerProfile = profile;
+  return { userId: profile.userId, username: profile.username };
+}
+
+/**
+ * Fetches all replies across an entire Threads conversation tree (including nested replies
+ * on Part 4 of story threads) using GET /v1.0/{rootPostId}/conversation.
+ */
+export async function fetchThreadsConversation(rootPostId: string): Promise<{
+  replies: ThreadsConversationReply[];
+  ownerUserId: string;
+  ownerUsername: string | null;
+}> {
+  const { accessToken, userId } = await resolveThreadsCredentials();
+  const owner = await resolveOwnerProfile(accessToken, userId);
+
+  const allReplies: ThreadsConversationReply[] = [];
+  let nextUrl: string | null = (() => {
+    const url = new URL(`${THREADS_API_BASE}/${rootPostId}/conversation`);
+    url.searchParams.set(
+      'fields',
+      'id,text,username,permalink,timestamp,is_reply,has_replies,hide_status,replied_to',
+    );
+    url.searchParams.set('reverse', 'false');
+    url.searchParams.set('limit', '50');
+    url.searchParams.set('access_token', accessToken);
+    return url.toString();
+  })();
+
+  for (let page = 0; page < 2 && nextUrl; page++) {
+    const res: {
+      data?: ThreadsConversationReply[];
+      paging?: { next?: string };
+    } = await threadsFetch<{
+      data?: ThreadsConversationReply[];
+      paging?: { next?: string };
+    }>(nextUrl);
+    if (res.data?.length) {
+      allReplies.push(...res.data);
+    }
+    nextUrl = res.paging?.next ?? null;
+  }
+
+  return {
+    replies: allReplies,
+    ownerUserId: owner.userId,
+    ownerUsername: owner.username,
+  };
+}
+
+/**
+ * Publishes a text reply to a specific Threads comment on one of our own posts.
+ */
+export async function replyToThreadsComment(
+  targetCommentId: string,
+  replyText: string,
+): Promise<{ replyId: string; permalink: string | null }> {
+  const { accessToken, userId } = await resolveThreadsCredentials();
+  const cleanText = replyText.trim().slice(0, 495);
+  if (!cleanText) {
+    throw new Error('Teks balasan tidak boleh kosong.');
+  }
+
+  const replyId = await withTransientRetry(
+    async () => {
+      const params = new URLSearchParams({
+        media_type: 'TEXT',
+        text: cleanText,
+        reply_to_id: targetCommentId,
+        access_token: accessToken,
+      });
+      const container = await threadsFetch<{ id: string }>(
+        `${THREADS_API_BASE}/${userId}/threads`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        },
+      );
+      await waitForContainerReady(container.id, accessToken);
+      return publishContainer(userId, container.id, accessToken);
+    },
+    {
+      maxRetries: 2,
+      baseDelayMs: 3500,
+    },
+  );
+
+  let permalink: string | null = null;
+  try {
+    const linkUrl = new URL(`${THREADS_API_BASE}/${replyId}`);
+    linkUrl.searchParams.set('fields', 'permalink');
+    linkUrl.searchParams.set('access_token', accessToken);
+    const linkRes = await threadsFetch<{ permalink?: string }>(linkUrl.toString());
+    permalink = linkRes.permalink ?? null;
+  } catch {
+    // Non-fatal
+  }
+
+  return { replyId, permalink };
 }
 
 /**
@@ -523,6 +656,20 @@ export async function testThreadsAccess(): Promise<ThreadsAccessTestResult> {
       warnings.push(`Cek Insights gagal (pastikan izin threads_manage_insights aktif): ${msg}`);
     }
 
+    // 4. Verify threads_read_replies (read-only)
+    let readRepliesPermissionOk = false;
+    try {
+      const repUrl = new URL(`${THREADS_API_BASE}/${resolvedUserId}/replies`);
+      repUrl.searchParams.set('fields', 'id');
+      repUrl.searchParams.set('limit', '1');
+      repUrl.searchParams.set('access_token', accessToken);
+      await threadsFetch<unknown>(repUrl.toString());
+      readRepliesPermissionOk = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`Cek Baca Komentar gagal (pastikan izin threads_read_replies aktif): ${msg}`);
+    }
+
     return {
       enabled: true,
       ok: true,
@@ -531,6 +678,7 @@ export async function testThreadsAccess(): Promise<ThreadsAccessTestResult> {
       username: me.username,
       tokenDaysLeft,
       publishPermissionOk,
+      readRepliesPermissionOk,
       postQuotaUsed,
       postQuotaTotal,
       replyQuotaUsed,

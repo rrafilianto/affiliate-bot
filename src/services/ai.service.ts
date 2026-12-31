@@ -738,6 +738,101 @@ export async function generateReplySuggestions(
   };
 }
 
+export interface GenerateIncomingCommentReplyInput {
+  postTitle: string;
+  postType: 'product' | 'discussion';
+  postCaption: string;
+  shopeeUrl?: string | null;
+  commenterUsername: string;
+  commentText: string;
+  avoidPrevious?: string[];
+}
+
+const ASKING_FOR_LINK_RE =
+  /(?:link|tautan|beli\s*(?:di|nya)?|toko|spill|checkout|co\b|keranjang|harga|berapa|dm|kirim|mau\s*beli|order|shopee)/i;
+
+/**
+ * Generates a single warm, conversational Indonesian reply draft to an incoming comment
+ * on our own Threads post. Automatically includes the product's Shopee URL ONLY when
+ * it's a product post and the commenter is asking for a link/store/price.
+ */
+export async function generateIncomingCommentReplyDraft(
+  input: GenerateIncomingCommentReplyInput,
+): Promise<string> {
+  const env = getEnv();
+  const client = getAIClient();
+
+  const shouldIncludeLink =
+    input.postType === 'product' &&
+    Boolean(input.shopeeUrl?.trim()) &&
+    ASKING_FOR_LINK_RE.test(input.commentText);
+
+  const avoidList = (input.avoidPrevious ?? [])
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(-4);
+
+  const systemPrompt = [
+    'Kamu adalah pemilik akun Threads "Chackout Hemat" yang ramah, santai, dan hangat saat membalas komentar netizen di postinganmu sendiri.',
+    'Aturan wajib:',
+    '- Tulis HANYA 1 balasan singkat (1-2 kalimat, maks 220 karakter) berbahasa Indonesia kasual yang sangat natural seperti teman ngobrol.',
+    '- Jangan pakai hashtag (#), jangan pakai sapaan kaku robotik, maks 1 emoji natural.',
+    shouldIncludeLink
+      ? '- Komentator menanyakan link/produk: jawab hangat & langsung arahkan ke link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat seperti "cek langsung di sini ya 👇").'
+      : '- JANGAN jualan & JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, ramah, atau lempar 1 pertanyaan balik singkat agar obrolan berlanjut (membantu engagement Threads).',
+    '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
+  ].join('\n');
+
+  const userLines = [
+    `Judul/Topik post kita: ${input.postTitle}`,
+    `Isi post kita: ${input.postCaption.slice(0, 400)}`,
+    '',
+    `Komentar dari @${input.commenterUsername || 'netizen'}:`,
+    `"${input.commentText.slice(0, 500)}"`,
+  ];
+
+  if (avoidList.length > 0) {
+    userLines.push(
+      '',
+      'Buat variasi kalimat yang berbeda dari draf sebelumnya:',
+      ...avoidList.map((p, i) => `${i + 1}. "${p.slice(0, 140)}"`),
+    );
+  }
+
+  try {
+    const res = await client.chat.completions.create({
+      model: env.NINEROUTER_CAPTION_MODEL,
+      temperature: 0.9,
+      max_tokens: 180,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userLines.join('\n') },
+      ],
+    });
+
+    let body = (res.choices[0]?.message?.content ?? '')
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .trim();
+
+    if (!body) {
+      body = shouldIncludeLink
+        ? 'Ini link produknya ya kak, semoga cocok 👇'
+        : 'Makasih banyak udah mampir & komen ya! Boleh banget share pengalamanmu juga 🙌';
+    }
+
+    if (shouldIncludeLink && input.shopeeUrl) {
+      return fitCaptionWithUrl(body.replaceAll(input.shopeeUrl, '').trim(), input.shopeeUrl, 480);
+    }
+    return body.slice(0, 480);
+  } catch (err) {
+    console.warn('[ai:comment-reply] Fallback template:', err);
+    if (shouldIncludeLink && input.shopeeUrl) {
+      return fitCaptionWithUrl('Ini link produknya ya kak, bisa langsung cek di sini 👇', input.shopeeUrl, 480);
+    }
+    return 'Makasih udah komen ya! Setuju banget sih 🙌';
+  }
+}
+
 export interface ModelCheckResult {
   ok: boolean;
   model: string;

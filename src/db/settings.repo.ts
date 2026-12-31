@@ -68,6 +68,20 @@ export async function updateSettings(patch: BotSettingsPatch): Promise<BotSettin
   if (patch.accent_color !== undefined && !isValidHexColor(patch.accent_color)) {
     throw new Error(`accent_color harus format HEX 6 digit, contoh #EE4D2D`);
   }
+  if (
+    patch.comment_check_interval_hours !== undefined &&
+    ![0, 2, 3, 6].includes(patch.comment_check_interval_hours)
+  ) {
+    throw new Error('comment_check_interval_hours harus salah satu dari: 0 (OFF), 2, 3, atau 6 jam');
+  }
+  if (
+    patch.comment_lookback_days !== undefined &&
+    (!Number.isInteger(patch.comment_lookback_days) ||
+      patch.comment_lookback_days < 1 ||
+      patch.comment_lookback_days > 30)
+  ) {
+    throw new Error('comment_lookback_days harus angka bulat antara 1 sampai 30 hari');
+  }
 
   const supabase = getSupabase();
   const { data, error } = await supabase

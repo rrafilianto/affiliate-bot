@@ -129,6 +129,14 @@ export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
           ? '• ✅ Izin Insights (<code>threads_manage_insights</code>): <b>Aktif</b>'
           : '• ⚠️ Izin Insights (<code>threads_manage_insights</code>): <b>Perlu dicek</b>',
       );
+
+      if (res.threads.readRepliesPermissionOk !== undefined) {
+        lines.push(
+          res.threads.readRepliesPermissionOk
+            ? '• ✅ Izin Baca Komentar (<code>threads_read_replies</code>): <b>Aktif</b>'
+            : '• ⚠️ Izin Baca Komentar (<code>threads_read_replies</code>): <b>Perlu dicek</b>',
+        );
+      }
     } else {
       lines.push(
         `• ❌ Gagal (${res.threads.latencyMs}ms): <code>${escapeHtml((res.threads.error ?? 'unknown').slice(0, 220))}</code>`,
