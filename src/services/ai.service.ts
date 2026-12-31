@@ -751,10 +751,9 @@ export type CommentPostKind = 'product' | 'obrolan' | 'spill' | 'cerita';
 export function resolveCommentPostKind(
   postType: 'product' | 'discussion' | undefined,
   captionStyle: BotSettings['default_caption_style'] | undefined,
-  threadReplies?: string[] | null,
 ): CommentPostKind {
   if ((postType ?? 'product') === 'product') return 'product';
-  if (captionStyle === 'to_the_point' || (threadReplies?.length ?? 0) > 0) return 'cerita';
+  if (captionStyle === 'to_the_point') return 'cerita';
   if (captionStyle === 'santai') return 'spill';
   return 'obrolan';
 }
@@ -782,8 +781,7 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
   shouldIncludeLink: boolean;
 } {
   const hasShopeeUrl = Boolean(input.shopeeUrl?.trim());
-  const allowsLink = input.postKind === 'product' || input.postKind === 'cerita';
-  const shouldIncludeLink = allowsLink && hasShopeeUrl && ASKING_FOR_LINK_RE.test(input.commentText);
+  const shouldIncludeLink = hasShopeeUrl && ASKING_FOR_LINK_RE.test(input.commentText);
 
   const avoidList = (input.avoidPrevious ?? [])
     .map((s) => s.replace(/\s+/g, ' ').trim())

@@ -212,7 +212,7 @@ export async function generateAndSaveCommentDraft(
 ): Promise<IncomingComment> {
   const qi = comment.queue_items;
   const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
-  const postKind = resolveCommentPostKind(qi?.post_type, qi?.caption_style, qi?.thread_replies);
+  const postKind = resolveCommentPostKind(qi?.post_type, qi?.caption_style);
   const postCaption = qi?.caption_threads ?? '';
   const shopeeUrl = qi?.shopee_url || null;
 

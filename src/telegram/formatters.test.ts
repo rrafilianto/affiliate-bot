@@ -193,8 +193,26 @@ describe('formatters & sanitization', () => {
     expect(discHtml).toContain('Preview Draft Diskusi #99');
     expect(discHtml).toContain('Obrolan Organik');
     const discKb = buildDiscussionKeyboard(discussionItem);
-    expect(discKb.inline_keyboard.length).toBe(4);
-    expect(JSON.stringify(discKb.inline_keyboard)).toContain('dtopic:99');
+    expect(discKb.inline_keyboard.length).toBe(5);
+    const discKbJson = JSON.stringify(discKb.inline_keyboard);
+    expect(discKbJson).toContain('dtopic:99');
+    expect(discKbJson).toContain('dlink:99');
+    expect(discKbJson).toContain('dphoto:99');
+
+    // Obrolan with optional link + 2 plain photos stays in Obrolan mode (NOT misclassified as Cerita)
+    const obrolanWithLinkAndPhoto: QueueItem = {
+      ...discussionItem,
+      caption_style: 'variatif',
+      shopee_url: 'https://s.shopee.co.id/obr',
+      thread_replies: ['Btw link produknya di sini ya 👇\nhttps://s.shopee.co.id/obr'],
+      banner_public_url: 'https://example.com/p1.png',
+      extra_image_public_urls: ['https://example.com/p2.png'],
+    };
+    const obrHtml = buildDiscussionPreviewHtml(obrolanWithLinkAndPhoto);
+    expect(obrHtml).toContain('Obrolan Organik');
+    expect(obrHtml).toContain('🔗 Link: <b>ON</b>');
+    expect(obrHtml).toContain('🖼 Foto Reply: <b>2 foto</b>');
+    expect(obrHtml).toContain('🔗 Link + 🖼 2 foto polos');
 
     const batchHtml = buildBatchStockSummaryHtml([discussionItem], 0, 'skincare');
     expect(batchHtml).toContain('Stok Konten Selesai');
@@ -223,10 +241,17 @@ describe('formatters & sanitization', () => {
     expect(storyHtml).toContain('[4/4] Reply 3:');
 
     const storyKb = buildDiscussionKeyboard(storyItem);
-    expect(JSON.stringify(storyKb.inline_keyboard)).toContain('dsoftsell:99');
+    expect(JSON.stringify(storyKb.inline_keyboard)).toContain('dlink:99');
+    expect(JSON.stringify(storyKb.inline_keyboard)).toContain('dphoto:99');
 
-    const softSellStory: QueueItem = { ...storyItem, shopee_url: 'https://s.shopee.co.id/soft' };
-    expect(buildDiscussionPreviewHtml(softSellStory)).toContain('Soft-Sell: <b>ON</b>');
+    // Story with photo only (no link) renders dedicated Part 5 photo closing reply
+    const photoOnlyStory: QueueItem = {
+      ...storyItem,
+      banner_public_url: 'https://example.com/story-photo.png',
+    };
+    const photoOnlyStoryHtml = buildDiscussionPreviewHtml(photoOnlyStory);
+    expect(photoOnlyStoryHtml).toContain('Cerita Bersambung (5 bagian)');
+    expect(photoOnlyStoryHtml).toContain('[5/5] Reply Penutup (🖼 1 foto asli polos)');
 
     // Verify /antrean shows priority button for item #2+ and failed retry buttons
     const qItems: QueueItem[] = [

@@ -116,13 +116,32 @@ export async function publishItem(
     const isDiscussion = item.post_type === 'discussion';
     const isTextOnlyProd =
       !isDiscussion && !item.banner_public_url?.trim() && !item.source_image_path?.trim();
-    const storyParts = 1 + (item.thread_replies?.length ?? 0);
-    const slideCount = isTextOnlyProd ? 0 : 1 + (item.extra_image_public_urls?.length ?? 0);
+    const replyPhotoCount = [item.banner_public_url, ...(item.extra_image_public_urls ?? [])].filter(
+      (u) => Boolean(u && u.trim()),
+    ).length;
+    const isStoryMode = isDiscussion && item.caption_style === 'to_the_point';
+    const hasLinkClosing =
+      isDiscussion &&
+      Boolean(item.shopee_url?.trim()) &&
+      (item.thread_replies?.length ?? 0) > 0;
+    const extraPhotoReplyStep = isDiscussion && replyPhotoCount > 0 && !hasLinkClosing ? 1 : 0;
+    const discussionReplyCount = isDiscussion
+      ? (item.thread_replies?.length ?? 0) + extraPhotoReplyStep
+      : 0;
+    const storyParts = 1 + discussionReplyCount;
+    const slideCount = isTextOnlyProd ? 0 : replyPhotoCount;
     const mediaLabel = slideCount > 1 ? ` | 🖼 Carousel ${slideCount} foto` : '';
+    const discExtraBits = [
+      item.shopee_url ? '🔗 Link' : null,
+      replyPhotoCount > 0 ? `🖼 ${replyPhotoCount} foto` : null,
+    ].filter(Boolean);
+    const discExtraSuffix = discExtraBits.length > 0 ? ` | ${discExtraBits.join(' + ')}` : '';
     const metaLine = isDiscussion
-      ? storyParts > 1
-        ? `📖 <b>Utas Cerita (${storyParts} bagian)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
-        : `💬 <b>Post Diskusi (Teks)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
+      ? isStoryMode
+        ? `📖 <b>Utas Cerita (${storyParts} bagian)</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${discExtraSuffix}`
+        : item.caption_style === 'santai'
+          ? `🎯 <b>Post Spill</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${discExtraSuffix}`
+          : `💬 <b>Post Diskusi</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${discExtraSuffix}`
       : isTextOnlyProd
         ? `📝 <b>Produk Teks Only</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>`
         : `🧪 Gaya <b>${item.banner_style}</b> | Link: <b>${item.link_mode}</b> | Caption: <b>${item.caption_style}</b> | Tag: <b>${item.use_topic_tag ? 'ON' : 'OFF'}</b>${mediaLabel}`;
@@ -136,8 +155,8 @@ export async function publishItem(
         const label = r.platform === 'threads' ? 'Threads' : 'X';
         const linkPart = r.postUrl ? `<a href="${escapeHtml(r.postUrl)}">Lihat Post</a>` : `ID: <code>${escapeHtml(r.postId)}</code>`;
         const replyNote =
-          isDiscussion && storyParts > 1
-            ? ` (+ ${storyParts - 1} Reply Utas)`
+          isDiscussion && discussionReplyCount > 0
+            ? ` (+ ${discussionReplyCount} Reply${discExtraBits.length > 0 ? `: ${discExtraBits.join(' & ')}` : ''})`
             : r.replyId
               ? item.link_mode === 'reply_media'
                 ? slideCount > 1

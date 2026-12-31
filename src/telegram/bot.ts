@@ -83,6 +83,7 @@ import {
   formatReplyAssistHtml,
   formatTemplateMessage,
   getDiscussionModeFromItem,
+  getReplyPhotoCount,
   isTextOnlyProduct,
   nextDiscussionMode,
 } from './formatters.js';
@@ -147,7 +148,17 @@ type PendingInputState =
       previewMessageId: number;
       promptMessageId: number;
       expiresAt: number;
+    }
+  | {
+      kind: 'discussion_reply_photo';
+      draftId: number;
+      previewChatId: number;
+      previewMessageId: number;
+      promptMessageId: number;
+      expiresAt: number;
     };
+
+type DiscussionReplyPhotoInput = Extract<PendingInputState, { kind: 'discussion_reply_photo' }>;
 
 interface ReplyAssistSession {
   postText?: string;
@@ -163,6 +174,7 @@ interface MediaGroupBuffer {
   userId: number;
   photos: Array<{ messageId: number; fileId: string }>;
   caption: string;
+  discussionPhotoInput?: DiscussionReplyPhotoInput;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -401,6 +413,95 @@ async function downloadTelegramFile(bot: Bot, fileId: string): Promise<Buffer> {
     throw new Error(`Gagal mengunduh gambar dari Telegram (HTTP ${res.status})`);
   }
   return Buffer.from(await res.arrayBuffer());
+}
+
+async function handleDiscussionReplyPhotos(
+  bot: Bot,
+  chatId: number,
+  userId: number,
+  photoFileIds: string[],
+  input: DiscussionReplyPhotoInput,
+): Promise<void> {
+  pendingInputs.delete(userId);
+  const cappedIds = photoFileIds.slice(0, 10);
+  await bot.api
+    .editMessageText(
+      chatId,
+      input.promptMessageId,
+      `⏳ Mengunggah ${cappedIds.length} foto asli polos ke Reply penutup draft #${input.draftId}…`,
+    )
+    .catch(() => {});
+
+  try {
+    const item = await getQueueItemById(input.draftId);
+    if (!item || item.status !== 'draft' || item.post_type !== 'discussion') {
+      await bot.api.deleteMessage(chatId, input.promptMessageId).catch(() => {});
+      await bot.api.sendMessage(chatId, '⚠️ Draft diskusi sudah tidak tersedia atau sudah diproses.');
+      return;
+    }
+
+    const rawBuffers = await Promise.all(
+      cappedIds.map((fileId) => downloadTelegramFile(bot, fileId)),
+    );
+    const ts = Date.now();
+    const rand = Math.random().toString(36).slice(2, 7);
+
+    const uploads = await Promise.all(
+      rawBuffers.map(async (buf, idx) => {
+        const prepared = await prepareProductImage(buf);
+        const path =
+          idx === 0
+            ? `sources/${ts}-${rand}-disc-1.png`
+            : `extras/${ts}-${rand}-disc-${idx + 1}.png`;
+        return uploadImageToStorage(path, prepared.buffer, 'image/png');
+      }),
+    );
+
+    const oldPaths = [item.banner_image_path, ...(item.extra_image_paths ?? [])].filter((p) =>
+      Boolean(p && p.trim()),
+    );
+
+    const [firstUpload, ...restUploads] = uploads;
+    const updated = await updateQueueItem(item.id, {
+      banner_image_path: firstUpload.path,
+      banner_public_url: firstUpload.publicUrl,
+      extra_image_paths: restUploads.map((u) => u.path),
+      extra_image_public_urls: restUploads.map((u) => u.publicUrl),
+    });
+
+    if (oldPaths.length > 0) {
+      await deleteStorageFiles(oldPaths);
+    }
+
+    await bot.api.deleteMessage(chatId, input.promptMessageId).catch(() => {});
+    await bot.api
+      .editMessageText(
+        input.previewChatId,
+        input.previewMessageId,
+        buildDiscussionPreviewHtml(updated),
+        {
+          parse_mode: 'HTML',
+          reply_markup: buildDiscussionKeyboard(updated),
+        },
+      )
+      .catch(() => {});
+
+    await bot.api.sendMessage(
+      chatId,
+      `✅ <b>${uploads.length} foto asli polos</b> ditambahkan ke Reply penutup draft <b>#${updated.id}</b>!`,
+      { parse_mode: 'HTML' },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await bot.api
+      .editMessageText(
+        chatId,
+        input.promptMessageId,
+        `❌ Gagal mengunggah foto reply:\n<code>${escapeHtml(msg)}</code>`,
+        { parse_mode: 'HTML' },
+      )
+      .catch(() => {});
+  }
 }
 
 async function processProductSubmission(
@@ -1240,18 +1341,38 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const userId = ctx.from.id;
     const messageId = ctx.message.message_id;
 
+    const activePhotoInput = pendingInputs.get(userId);
+    const activeDiscPhotoInput =
+      activePhotoInput &&
+      activePhotoInput.kind === 'discussion_reply_photo' &&
+      activePhotoInput.expiresAt > Date.now()
+        ? activePhotoInput
+        : undefined;
+
     if (!mediaGroupId) {
+      if (activeDiscPhotoInput) {
+        await handleDiscussionReplyPhotos(
+          bot,
+          chatId,
+          userId,
+          [largest.file_id],
+          activeDiscPhotoInput,
+        );
+        return;
+      }
+
       const trimmedCap = caption.trim();
       const isBalasCaption = /^\/balas(?:@\w+)?(?:\s|$)/i.test(trimmedCap);
-      const activeInput = pendingInputs.get(userId);
       const isBalasSession = Boolean(
-        activeInput && activeInput.kind === 'reply_assist' && activeInput.expiresAt > Date.now(),
+        activePhotoInput &&
+          activePhotoInput.kind === 'reply_assist' &&
+          activePhotoInput.expiresAt > Date.now(),
       );
 
       if (isBalasCaption || isBalasSession) {
-        if (isBalasSession && activeInput) {
+        if (isBalasSession && activePhotoInput) {
           pendingInputs.delete(userId);
-          await ctx.api.deleteMessage(chatId, activeInput.promptMessageId).catch(() => {});
+          await ctx.api.deleteMessage(chatId, activePhotoInput.promptMessageId).catch(() => {});
         }
         const extraCaption = isBalasCaption
           ? trimmedCap.replace(/^\/balas(?:@\w+)?\s*/i, '').trim()
@@ -1285,13 +1406,23 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           const orderedIds = [...existing.photos]
             .sort((a, b) => a.messageId - b.messageId)
             .map((p) => p.fileId);
-          void processProductSubmission(
-            bot,
-            existing.chatId,
-            existing.userId,
-            orderedIds,
-            existing.caption,
-          );
+          if (existing.discussionPhotoInput) {
+            void handleDiscussionReplyPhotos(
+              bot,
+              existing.chatId,
+              existing.userId,
+              orderedIds,
+              existing.discussionPhotoInput,
+            );
+          } else {
+            void processProductSubmission(
+              bot,
+              existing.chatId,
+              existing.userId,
+              orderedIds,
+              existing.caption,
+            );
+          }
         }, 1200);
         return;
       }
@@ -1301,12 +1432,23 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         userId,
         photos: [{ messageId, fileId: largest.file_id }],
         caption,
+        discussionPhotoInput: activeDiscPhotoInput,
         timer: setTimeout(() => {
           mediaGroups.delete(mediaGroupId);
           const orderedIds = [...buffer.photos]
             .sort((a, b) => a.messageId - b.messageId)
             .map((p) => p.fileId);
-          void processProductSubmission(bot, chatId, userId, orderedIds, buffer.caption);
+          if (buffer.discussionPhotoInput) {
+            void handleDiscussionReplyPhotos(
+              bot,
+              chatId,
+              userId,
+              orderedIds,
+              buffer.discussionPhotoInput,
+            );
+          } else {
+            void processProductSubmission(bot, chatId, userId, orderedIds, buffer.caption);
+          }
         }, 1200),
       };
       mediaGroups.set(mediaGroupId, buffer);
@@ -1327,6 +1469,60 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     const activeInput = pendingInputs.get(userId);
 
     if (activeInput && activeInput.expiresAt > Date.now()) {
+      if (activeInput.kind === 'discussion_reply_photo') {
+        if (/^(?:hapus|delete|clear|off|none|-)$/i.test(text)) {
+          try {
+            const item = await getQueueItemById(activeInput.draftId);
+            if (!item || item.status !== 'draft') {
+              pendingInputs.delete(userId);
+              await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+              await ctx.reply('⚠️ Draft sudah tidak tersedia.');
+              return;
+            }
+            const oldPaths = [item.banner_image_path, ...(item.extra_image_paths ?? [])].filter(
+              (p) => Boolean(p && p.trim()),
+            );
+            const updated = await updateQueueItem(item.id, {
+              banner_image_path: '',
+              banner_public_url: '',
+              extra_image_paths: [],
+              extra_image_public_urls: [],
+            });
+            if (oldPaths.length > 0) {
+              await deleteStorageFiles(oldPaths);
+            }
+            pendingInputs.delete(userId);
+            await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+            await ctx.api
+              .editMessageText(
+                activeInput.previewChatId,
+                activeInput.previewMessageId,
+                buildDiscussionPreviewHtml(updated),
+                {
+                  parse_mode: 'HTML',
+                  reply_markup: buildDiscussionKeyboard(updated),
+                },
+              )
+              .catch(() => {});
+            await ctx.reply(`🗑 Foto Reply pada draft <b>#${updated.id}</b> dihapus.`, {
+              parse_mode: 'HTML',
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await ctx.reply(`❌ Gagal menghapus foto reply:\n<code>${escapeHtml(msg)}</code>`, {
+              parse_mode: 'HTML',
+            });
+          }
+          return;
+        }
+
+        await ctx.reply(
+          '🖼 Kirim <b>1 foto asli</b> atau <b>album 2–10 foto</b> untuk Reply penutup, ketik <code>hapus</code> untuk membuang foto, atau tekan Batal.',
+          { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+        );
+        return;
+      }
+
       if (activeInput.kind === 'reply_assist') {
         pendingInputs.delete(userId);
         await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
@@ -1647,6 +1843,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               newTopic,
               generated.topicTag,
             );
+            const oldReplyPhotos = [
+              item.banner_image_path,
+              ...(item.extra_image_paths ?? []),
+            ].filter((p) => Boolean(p && p.trim()));
+
             updated = await updateQueueItem(item.id, {
               product_name: nextTitle,
               category: newTopic,
@@ -1654,8 +1855,15 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               caption_x: generated.x,
               thread_replies: generated.replies ?? [],
               shopee_url: '',
+              banner_image_path: '',
+              banner_public_url: '',
+              extra_image_paths: [],
+              extra_image_public_urls: [],
               topic_tag: generated.topicTag ?? item.topic_tag,
             });
+            if (oldReplyPhotos.length > 0) {
+              await deleteStorageFiles(oldReplyPhotos);
+            }
             recordDraftSeenIdea(item.id, `${newTopic} — ${updated.caption_threads}`);
           } else {
             // field === 'caption' (works for both product caption & discussion text)
@@ -1666,18 +1874,16 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 .filter((p) => p.length > 0);
               const mainPart = (splitParts[0] ?? text.trim()).slice(0, 495);
               const replyParts = splitParts.slice(1, 6).map((p) => p.slice(0, 495));
-              const nextCaptionStyle: CaptionStyle =
-                replyParts.length > 0
-                  ? 'to_the_point'
-                  : item.caption_style === 'to_the_point'
-                    ? 'variatif'
-                    : item.caption_style;
+              const keptShopeeUrl =
+                item.shopee_url && replyParts.some((p) => p.includes(item.shopee_url))
+                  ? item.shopee_url
+                  : '';
 
               updated = await updateQueueItem(item.id, {
                 caption_threads: mainPart,
                 caption_x: mainPart.slice(0, 275),
                 thread_replies: replyParts,
-                caption_style: nextCaptionStyle,
+                shopee_url: keptShopeeUrl,
               });
             } else {
               const nextThreads =
@@ -2639,10 +2845,24 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         draftSeenIdeas.delete(id);
         await ctx.answerCallbackQuery({ text: `✅ #${id} masuk antrean!` });
         if (updated.post_type === 'discussion') {
-          const partsCount = 1 + (updated.thread_replies?.length ?? 0);
-          const partNote = partsCount > 1 ? ` | 📖 Utas ${partsCount} bagian` : '';
+          const mode = getDiscussionModeFromItem(updated);
+          const photoCount = getReplyPhotoCount(updated);
+          const hasLink = Boolean(updated.shopee_url?.trim());
+          const partsCount =
+            1 + (updated.thread_replies?.length ?? 0) + (photoCount > 0 && !hasLink ? 1 : 0);
+          const modeBit =
+            mode === 'cerita'
+              ? ` | 📖 Utas ${partsCount} bagian`
+              : mode === 'spill'
+                ? ' | 🎯 Spill'
+                : ' | 💬 Obrolan';
+          const replyBits = [
+            hasLink ? '🔗 Link' : null,
+            photoCount > 0 ? `🖼 ${photoCount} foto` : null,
+          ].filter(Boolean);
+          const replyNote = replyBits.length > 0 ? ` | Reply: ${replyBits.join(' + ')}` : '';
           await ctx.editMessageText(
-            `✅ <b>Masuk Antrean (#${updated.id})</b>\n💬 ${escapeHtml(updated.product_name)}${partNote}\n🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}\n\n${escapeHtml(updated.caption_threads)}`,
+            `✅ <b>Masuk Antrean (#${updated.id})</b>\n💬 ${escapeHtml(updated.product_name)}${modeBit}${replyNote}\n🏷️ Tag: ${updated.use_topic_tag ? 'ON' : 'OFF'}\n\n${escapeHtml(updated.caption_threads)}`,
             { parse_mode: 'HTML' },
           );
         } else if (isTextOnlyProduct(updated)) {
@@ -2765,6 +2985,9 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           focusProductName,
           generated.topicTag,
         );
+        const oldReplyPhotos = [item.banner_image_path, ...(item.extra_image_paths ?? [])].filter(
+          (p) => Boolean(p && p.trim()),
+        );
         const updated = await updateQueueItem(id, {
           product_name: nextTitle,
           caption_style: discussionModeToCaptionStyle(targetMode),
@@ -2772,8 +2995,15 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           caption_x: generated.x,
           thread_replies: generated.replies ?? [],
           shopee_url: '',
+          banner_image_path: '',
+          banner_public_url: '',
+          extra_image_paths: [],
+          extra_image_public_urls: [],
           topic_tag: generated.topicTag ?? item.topic_tag,
         });
+        if (oldReplyPhotos.length > 0) {
+          await deleteStorageFiles(oldReplyPhotos);
+        }
         recordDraftSeenIdea(id, `${focusProductName ?? nextTitle} — ${updated.caption_threads}`);
 
         await ctx.editMessageText(buildDiscussionPreviewHtml(updated), {
@@ -2858,22 +3088,25 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
-      if (action === 'dsoftsell') {
+      if (action === 'dlink' || action === 'dsoftsell') {
         if (!chatId || !messageId) return;
         await ctx.answerCallbackQuery();
         const prev = pendingInputs.get(userId);
         if (prev) {
           await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
         }
+        const mode = getDiscussionModeFromItem(item);
+        const targetLabel =
+          mode === 'cerita' ? 'Reply Penutup / Bagian 5' : 'Reply 1 di bawah post';
         const currentNote = item.shopee_url
-          ? `\nLink aktif saat ini: <code>${escapeHtml(item.shopee_url)}</code>\nKetik <code>hapus</code> jika ingin membuang soft-sell.`
+          ? `\nLink aktif saat ini: <code>${escapeHtml(item.shopee_url)}</code>\nKetik <code>hapus</code> jika ingin membuang link (foto reply tetap aman).`
           : '';
         const sent = await ctx.api.sendMessage(
           chatId,
           [
-            `🛍️ <b>Sisipkan Soft-Sell di Akhir Utas (#${item.id})</b>${currentNote}`,
+            `🔗 <b>Link Produk di ${targetLabel} (#${item.id})</b>${currentNote}`,
             '',
-            'Kirim link Shopee (boleh tambah 1 kalimat info produk di baris atasnya), AI akan buatkan reply penutup yang halus &amp; nyambung dengan cerita:',
+            'Kirim link Shopee (boleh tambah 1 kalimat info produk di baris atasnya), AI akan merangkai kalimat reply yang halus &amp; nyambung:',
             '<pre>Kipas Portable Mini 39rb\nhttps://s.shopee.co.id/xxxx</pre>',
           ].join('\n'),
           {
@@ -2885,6 +3118,44 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           kind: 'draft_edit',
           draftId: item.id,
           field: 'softsell',
+          previewChatId: chatId,
+          previewMessageId: messageId,
+          promptMessageId: sent.message_id,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        });
+        return;
+      }
+
+      if (action === 'dphoto') {
+        if (!chatId || !messageId) return;
+        await ctx.answerCallbackQuery();
+        const prev = pendingInputs.get(userId);
+        if (prev) {
+          await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+        }
+        const photoCount = getReplyPhotoCount(item);
+        const mode = getDiscussionModeFromItem(item);
+        const targetLabel =
+          mode === 'cerita' ? 'Reply Penutup / Bagian 5' : 'Reply 1 di bawah post';
+        const currentNote =
+          photoCount > 0
+            ? `\nFoto aktif saat ini: <b>${photoCount} foto asli polos</b>.\nKetik <code>hapus</code> untuk menghapus foto (link tetap aman), atau kirim foto baru untuk menggantinya.`
+            : '';
+        const sent = await ctx.api.sendMessage(
+          chatId,
+          [
+            `🖼 <b>Foto Asli Polos di ${targetLabel} (#${item.id})</b>${currentNote}`,
+            '',
+            'Kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto</b> (langsung polos tanpa banner). Jika kamu juga memasang <b>🔗 Link Reply</b>, foto &amp; link otomatis tergabung dalam 1 reply yang sama.',
+          ].join('\n'),
+          {
+            parse_mode: 'HTML',
+            reply_markup: buildCancelInputKeyboard(),
+          },
+        );
+        pendingInputs.set(userId, {
+          kind: 'discussion_reply_photo',
+          draftId: item.id,
           previewChatId: chatId,
           previewMessageId: messageId,
           promptMessageId: sent.message_id,

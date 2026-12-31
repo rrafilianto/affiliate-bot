@@ -227,13 +227,11 @@ export class ThreadsPublisher implements SocialPublisher {
     const isDiscussion = item.post_type === 'discussion';
     const mediaInReply = !isDiscussion && item.link_mode === 'reply_media';
     const safeTopicTag = item.use_topic_tag ? sanitizeThreadsTopicTag(item.topic_tag) : null;
-    const allImageUrls = isDiscussion
-      ? []
-      : [item.banner_public_url, ...(item.extra_image_public_urls ?? [])]
-          .filter((u) => Boolean(u && u.trim()))
-          .slice(0, 20);
-    const mainImageUrls = mediaInReply ? [] : allImageUrls;
-    const replyImageUrls = mediaInReply ? allImageUrls : [];
+    const allImageUrls = [item.banner_public_url, ...(item.extra_image_public_urls ?? [])]
+      .filter((u) => Boolean(u && u.trim()))
+      .slice(0, 20);
+    const mainImageUrls = isDiscussion || mediaInReply ? [] : allImageUrls;
+    const replyImageUrls = isDiscussion || mediaInReply ? allImageUrls : [];
 
     let mainContainerId: string;
 
@@ -384,10 +382,12 @@ export class ThreadsPublisher implements SocialPublisher {
             const parentParams = new URLSearchParams({
               media_type: 'CAROUSEL',
               children: childIds.join(','),
-              text: replyText,
               reply_to_id: parentId,
               access_token: accessToken,
             });
+            if (replyText) {
+              parentParams.set('text', replyText);
+            }
             const parentRes = await threadsFetch<{ id: string }>(
               `${THREADS_API_BASE}/${userId}/threads`,
               {
@@ -403,10 +403,12 @@ export class ThreadsPublisher implements SocialPublisher {
             const imgParams = new URLSearchParams({
               media_type: 'IMAGE',
               image_url: imageUrls[0],
-              text: replyText,
               reply_to_id: parentId,
               access_token: accessToken,
             });
+            if (replyText) {
+              imgParams.set('text', replyText);
+            }
             const imgRes = await threadsFetch<{ id: string }>(
               `${THREADS_API_BASE}/${userId}/threads`,
               {
@@ -455,20 +457,42 @@ export class ThreadsPublisher implements SocialPublisher {
       ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
       : [];
 
-    if (storyReplies.length > 0) {
+    if (isDiscussion && (storyReplies.length > 0 || replyImageUrls.length > 0)) {
+      // Build ordered reply steps for discussion posts (Obrolan / Spill / Cerita):
+      // - If optional Shopee link exists in the last reply, attach optional replyImageUrls to that same closing reply.
+      // - If only optional photos exist (no link), append a separate final media-only reply (Reply 1 for Obrolan/Spill, Part 5 for Cerita).
+      const hasLinkClosingReply =
+        Boolean(item.shopee_url?.trim()) &&
+        storyReplies.length > 0 &&
+        storyReplies[storyReplies.length - 1].includes(item.shopee_url.trim());
+
+      const replySteps: Array<{ text: string; images: string[] }> = storyReplies.map((r, idx) => ({
+        text: r.slice(0, 495),
+        images:
+          hasLinkClosingReply && idx === storyReplies.length - 1 && replyImageUrls.length > 0
+            ? replyImageUrls
+            : [],
+      }));
+
+      if (replyImageUrls.length > 0 && !hasLinkClosingReply) {
+        replySteps.push({ text: '', images: replyImageUrls });
+      }
+
       let parentId = postId;
-      for (let i = 0; i < storyReplies.length; i++) {
-        const partText = storyReplies[i].slice(0, 495);
+      for (let i = 0; i < replySteps.length; i++) {
+        const step = replySteps[i];
         await sleep(3000);
         try {
-          parentId = await publishSingleReply(partText, parentId);
+          parentId = await publishSingleReply(step.text, parentId, step.images);
           replyId = parentId;
           publishedReplyCount += 1;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          const totalParts = 1 + storyReplies.length;
-          partialWarning = `Utas terbit ${1 + publishedReplyCount}/${totalParts} bagian. Reply ${i + 1} gagal: ${msg}`;
-          remainingReplies = storyReplies.slice(i);
+          const totalParts = 1 + replySteps.length;
+          partialWarning = `Utas/Reply terbit ${1 + publishedReplyCount}/${totalParts} bagian. Reply ${i + 1} gagal: ${msg}`;
+          remainingReplies = replySteps
+            .slice(i)
+            .map((s) => s.text || `[Lampiran ${s.images.length} foto produk]`);
           console.error(`[threads:story] ${partialWarning}`);
           break;
         }

@@ -12,11 +12,19 @@ export function discussionModeToCaptionStyle(mode: DiscussionMode): CaptionStyle
 }
 
 export function getDiscussionModeFromItem(item: QueueItem): DiscussionMode {
-  if (item.caption_style === 'to_the_point' || (item.thread_replies?.length ?? 0) > 0) {
+  if (item.caption_style === 'to_the_point') {
     return 'cerita';
   }
   if (item.caption_style === 'santai') return 'spill';
   return 'obrolan';
+}
+
+export function getReplyPhotoCount(
+  item: Pick<QueueItem, 'banner_public_url' | 'extra_image_public_urls'>,
+): number {
+  return [item.banner_public_url, ...(item.extra_image_public_urls ?? [])].filter((u) =>
+    Boolean(u && u.trim()),
+  ).length;
 }
 
 export function nextDiscussionMode(current: DiscussionMode): DiscussionMode {
@@ -171,7 +179,12 @@ export function buildPendingProductNoPhotoKeyboard(): InlineKeyboard {
 export function buildDiscussionPreviewHtml(item: QueueItem): string {
   const mode = getDiscussionModeFromItem(item);
   const replies = (item.thread_replies ?? []).filter((r) => r.trim().length > 0);
-  const totalParts = 1 + replies.length;
+  const photoCount = getReplyPhotoCount(item);
+  const hasLink = Boolean(item.shopee_url?.trim());
+  const hasLinkClosing =
+    hasLink && replies.length > 0 && replies[replies.length - 1].includes(item.shopee_url.trim());
+  const needsPhotoOnlyClosing = photoCount > 0 && !hasLinkClosing;
+  const totalParts = 1 + replies.length + (needsPhotoOnlyClosing ? 1 : 0);
 
   const modeLabel =
     mode === 'cerita'
@@ -180,21 +193,41 @@ export function buildDiscussionPreviewHtml(item: QueueItem): string {
         ? '🎯 Spill Rekomendasi (Pancing Komen)'
         : '💬 Obrolan Organik';
 
+  const metaExtras: string[] = [];
+  if (hasLink) metaExtras.push('🔗 Link: <b>ON</b>');
+  if (photoCount > 0) metaExtras.push(`🖼 Foto Reply: <b>${photoCount} foto</b>`);
+  const extraSuffix = metaExtras.length > 0 ? ` | ${metaExtras.join(' | ')}` : '';
+
   const lines = [
     `💬 <b>Preview Draft Diskusi #${item.id}</b>`,
     `📌 <b>${escapeHtml(item.product_name)}</b>`,
-    `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>${item.shopee_url ? ' | 🛍️ Soft-Sell: <b>ON</b>' : ''}`,
+    `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>${extraSuffix}`,
     '',
   ];
 
-  if (replies.length > 0) {
+  if (replies.length > 0 || needsPhotoOnlyClosing) {
     lines.push(`<b>[1/${totalParts}] Post Utama:</b>`);
     lines.push(escapeHtml(item.caption_threads));
     replies.forEach((replyText, idx) => {
+      const isClosingWithLink = hasLinkClosing && idx === replies.length - 1;
+      const closingTag = isClosingWithLink
+        ? photoCount > 0
+          ? ` (🔗 Link + 🖼 ${photoCount} foto polos)`
+          : ' (🔗 Link Produk)'
+        : '';
       lines.push('');
-      lines.push(`<b>[${idx + 2}/${totalParts}] Reply ${idx + 1}:</b>`);
+      lines.push(`<b>[${idx + 2}/${totalParts}] Reply ${idx + 1}${closingTag}:</b>`);
       lines.push(escapeHtml(replyText));
     });
+    if (needsPhotoOnlyClosing) {
+      lines.push('');
+      lines.push(`<b>[${totalParts}/${totalParts}] Reply Penutup (🖼 ${photoCount} foto asli polos):</b>`);
+      lines.push(
+        photoCount > 1
+          ? `<i>(Carousel ${photoCount} foto produk asli tanpa banner)</i>`
+          : '<i>(1 foto produk asli tanpa banner)</i>',
+      );
+    }
   } else {
     lines.push('<b>Isi Post Threads:</b>');
     lines.push(escapeHtml(item.caption_threads));
@@ -205,6 +238,7 @@ export function buildDiscussionPreviewHtml(item: QueueItem): string {
 
 export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
   const mode = getDiscussionModeFromItem(item);
+  const photoCount = getReplyPhotoCount(item);
   const nextMode = nextDiscussionMode(mode);
   const nextModeLabel =
     nextMode === 'cerita'
@@ -213,7 +247,7 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
         ? '🎯 Ke Mode Spill'
         : '💬 Ke Mode Obrolan';
 
-  const kb = new InlineKeyboard()
+  return new InlineKeyboard()
     .text('✅ Masuk Antrean', `approve:${item.id}`)
     .text('🚀 Post Sekarang', `postdraft:${item.id}`)
     .row()
@@ -222,22 +256,12 @@ export function buildDiscussionKeyboard(item: QueueItem): InlineKeyboard {
     .row()
     .text('🎯 Ganti Topik', `dtopic:${item.id}`)
     .text('✏️ Edit Teks', `dedit:${item.id}`)
-    .row();
-
-  if (mode === 'cerita') {
-    kb.text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
-      .text(
-        item.shopee_url ? '🛍️ Edit/Hapus Soft-Sell' : '🛍️ + Soft-Sell Link',
-        `dsoftsell:${item.id}`,
-      )
-      .row()
-      .text('❌ Batal', `cancel:${item.id}`);
-  } else {
-    kb.text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
-      .text('❌ Batal', `cancel:${item.id}`);
-  }
-
-  return kb;
+    .row()
+    .text(item.shopee_url ? '🔗 Edit/Hapus Link' : '🔗 + Link Reply', `dlink:${item.id}`)
+    .text(photoCount > 0 ? `🖼 Foto (${photoCount})` : '🖼 + Foto Reply', `dphoto:${item.id}`)
+    .row()
+    .text(`🏷️ Tag: ${item.use_topic_tag ? 'ON → OFF' : 'OFF → ON'}`, `dtag:${item.id}`)
+    .text('❌ Batal', `cancel:${item.id}`);
 }
 
 export function buildDraftEditKeyboard(item: QueueItem): InlineKeyboard {
@@ -358,7 +382,7 @@ export function formatIncomingCommentHtml(comment: IncomingComment): string {
   const kindBadge =
     (qi?.post_type ?? 'product') === 'product'
       ? '🛍️ Produk'
-      : qi?.caption_style === 'to_the_point' || (qi?.thread_replies?.length ?? 0) > 0
+      : qi?.caption_style === 'to_the_point'
         ? '📖 Utas Cerita'
         : qi?.caption_style === 'santai'
           ? '🎯 Spill'
@@ -484,10 +508,23 @@ export function formatQueueListMessage(
         `${idx + 1}. <b>#${item.id}</b>${priorityBadge} ${escapeHtml(item.product_name.slice(0, 55))}`,
       );
       if (item.post_type === 'discussion') {
-        const partsCount = 1 + (item.thread_replies?.length ?? 0);
-        const discLabel = partsCount > 1 ? `📖 Utas Cerita (${partsCount} bagian)` : '💬 Post Diskusi (Teks)';
-        const softSellNote = item.shopee_url ? ' | 🛍️ Soft-Sell' : '';
-        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${softSellNote}`);
+        const mode = getDiscussionModeFromItem(item);
+        const photoCount = getReplyPhotoCount(item);
+        const hasLink = Boolean(item.shopee_url?.trim());
+        const partsCount =
+          1 + (item.thread_replies?.length ?? 0) + (photoCount > 0 && !hasLink ? 1 : 0);
+        const discLabel =
+          mode === 'cerita'
+            ? `📖 Utas Cerita (${partsCount} bagian)`
+            : mode === 'spill'
+              ? '🎯 Spill Rekomendasi'
+              : '💬 Obrolan Organik';
+        const extras = [
+          hasLink ? '🔗 Link' : null,
+          photoCount > 0 ? `🖼 ${photoCount} foto` : null,
+        ].filter(Boolean);
+        const extraNote = extras.length > 0 ? ` | ${extras.join(' + ')}` : '';
+        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${extraNote}`);
       } else {
         const textOnly = isTextOnlyProduct(item);
         const price = item.promo_price ? formatRupiah(item.promo_price) : 'Tanpa harga';
@@ -553,14 +590,22 @@ export function formatDigestMessage(
       );
       if (item.post_type === 'discussion') {
         const mode = getDiscussionModeFromItem(item);
-        const partsCount = 1 + (item.thread_replies?.length ?? 0);
+        const photoCount = getReplyPhotoCount(item);
+        const hasLink = Boolean(item.shopee_url?.trim());
+        const partsCount =
+          1 + (item.thread_replies?.length ?? 0) + (photoCount > 0 && !hasLink ? 1 : 0);
         const discLabel =
           mode === 'cerita'
             ? `📖 Utas Cerita (${partsCount} bag.)`
             : mode === 'spill'
               ? '🎯 Spill Rekomendasi'
               : '💬 Obrolan Organik';
-        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}`);
+        const extras = [
+          hasLink ? '🔗 Link' : null,
+          photoCount > 0 ? `🖼 ${photoCount} foto` : null,
+        ].filter(Boolean);
+        const extraNote = extras.length > 0 ? ` | ${extras.join(' + ')}` : '';
+        lines.push(`   ${discLabel} | Tag: ${item.use_topic_tag ? 'ON' : 'OFF'}${extraNote}`);
       } else {
         const textOnly = isTextOnlyProduct(item);
         const price = item.promo_price ? formatRupiah(item.promo_price) : '-';

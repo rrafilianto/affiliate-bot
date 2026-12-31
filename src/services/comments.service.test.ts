@@ -111,10 +111,10 @@ describe('comments.service', () => {
   });
 
   it('tailors AI reply prompts accurately across all 4 post kinds (product, obrolan, spill, cerita)', () => {
-    expect(resolveCommentPostKind('product', 'santai', [])).toBe('product');
-    expect(resolveCommentPostKind('discussion', 'variatif', [])).toBe('obrolan');
-    expect(resolveCommentPostKind('discussion', 'santai', [])).toBe('spill');
-    expect(resolveCommentPostKind('discussion', 'to_the_point', ['Part 2'])).toBe('cerita');
+    expect(resolveCommentPostKind('product', 'santai')).toBe('product');
+    expect(resolveCommentPostKind('discussion', 'variatif')).toBe('obrolan');
+    expect(resolveCommentPostKind('discussion', 'santai')).toBe('spill');
+    expect(resolveCommentPostKind('discussion', 'to_the_point')).toBe('cerita');
 
     // 1. Product post with price & link query
     const prod = buildIncomingCommentReplyPrompts({

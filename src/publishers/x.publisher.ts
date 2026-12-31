@@ -35,14 +35,12 @@ export class XPublisher implements SocialPublisher {
 
     const isDiscussion = item.post_type === 'discussion';
     const mediaInReply = !isDiscussion && item.link_mode === 'reply_media';
-    // X allows up to 4 images per tweet (or 0 for text-only discussion / reply_media main post)
-    const imagePaths = isDiscussion
-      ? []
-      : [item.banner_image_path, ...(item.extra_image_paths ?? [])]
-          .filter((p) => Boolean(p && p.trim()))
-          .slice(0, 4);
-    const mainImagePaths = mediaInReply ? [] : imagePaths;
-    const replyImagePaths = mediaInReply ? imagePaths : [];
+    // X allows up to 4 images per tweet
+    const imagePaths = [item.banner_image_path, ...(item.extra_image_paths ?? [])]
+      .filter((p) => Boolean(p && p.trim()))
+      .slice(0, 4);
+    const mainImagePaths = isDiscussion || mediaInReply ? [] : imagePaths;
+    const replyImagePaths = isDiscussion || mediaInReply ? imagePaths : [];
 
     const uploadMediaTuple = async (paths: string[]) => {
       const mediaIds: string[] = [];
@@ -79,13 +77,35 @@ export class XPublisher implements SocialPublisher {
       ? (item.thread_replies ?? []).map((r) => r.trim()).filter((r) => r.length > 0)
       : [];
 
-    if (storyReplies.length > 0) {
+    if (isDiscussion && (storyReplies.length > 0 || replyImagePaths.length > 0)) {
+      const hasLinkClosingReply =
+        Boolean(item.shopee_url?.trim()) &&
+        storyReplies.length > 0 &&
+        storyReplies[storyReplies.length - 1].includes(item.shopee_url.trim());
+
+      const replySteps: Array<{ text: string; paths: string[] }> = storyReplies.map((r, idx) => ({
+        text: r.slice(0, 275),
+        paths:
+          hasLinkClosingReply && idx === storyReplies.length - 1 && replyImagePaths.length > 0
+            ? replyImagePaths
+            : [],
+      }));
+
+      if (replyImagePaths.length > 0 && !hasLinkClosingReply) {
+        replySteps.push({ text: '', paths: replyImagePaths });
+      }
+
       let parentId = postId;
-      for (let i = 0; i < storyReplies.length; i++) {
-        const partText = storyReplies[i].slice(0, 275);
+      for (let i = 0; i < replySteps.length; i++) {
+        const step = replySteps[i];
         try {
+          const replyMediaTuple =
+            step.paths.length > 0 ? await uploadMediaTuple(step.paths) : null;
           const replyRes = await withTransientRetry(
-            () => client.v2.reply(partText, parentId),
+            () =>
+              replyMediaTuple
+                ? client.v2.reply(step.text, parentId, { media: { media_ids: replyMediaTuple } })
+                : client.v2.reply(step.text, parentId),
             { maxRetries: 2, baseDelayMs: 4000 },
           );
           parentId = replyRes.data.id;
@@ -93,9 +113,11 @@ export class XPublisher implements SocialPublisher {
           publishedReplyCount += 1;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          const totalParts = 1 + storyReplies.length;
+          const totalParts = 1 + replySteps.length;
           partialWarning = `Utas X terbit ${1 + publishedReplyCount}/${totalParts} bagian. Reply ${i + 1} gagal: ${msg}`;
-          remainingReplies = storyReplies.slice(i);
+          remainingReplies = replySteps
+            .slice(i)
+            .map((s) => s.text || `[Lampiran ${s.paths.length} foto produk]`);
           break;
         }
       }
