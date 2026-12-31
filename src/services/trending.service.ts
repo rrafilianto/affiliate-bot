@@ -574,6 +574,116 @@ export function buildTrendingContextSnippet(report: TrendingReport): string {
   return parts.join('\n').trim();
 }
 
+export interface YouTubeDiagnosticResult {
+  configured: boolean;
+  ok: boolean;
+  latencyMs: number;
+  sampleTitle?: string;
+  error?: string;
+}
+
+export interface GoogleTrendsDiagnosticResult {
+  ok: boolean;
+  latencyMs: number;
+  itemCount?: number;
+  topTrend?: string;
+  error?: string;
+}
+
+/**
+ * Lightweight 1-unit diagnostic check for YouTube Data API v3 (uses videos.list chart=mostPopular,
+ * costing only 1 quota unit instead of 100 units for search.list).
+ */
+export async function testYouTubeTrendsAccess(): Promise<YouTubeDiagnosticResult> {
+  const env = getEnv();
+  const start = Date.now();
+  if (!env.YOUTUBE_API_KEY) {
+    return {
+      configured: false,
+      ok: false,
+      latencyMs: 0,
+      error: 'YOUTUBE_API_KEY belum diisi di .env',
+    };
+  }
+
+  try {
+    const url = new URL('https://www.googleapis.com/youtube/v3/videos');
+    url.searchParams.set('part', 'snippet');
+    url.searchParams.set('chart', 'mostPopular');
+    url.searchParams.set('regionCode', 'ID');
+    url.searchParams.set('maxResults', '1');
+    url.searchParams.set('key', env.YOUTUBE_API_KEY);
+
+    const res = await fetch(url.toString());
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: { message?: string } };
+        if (parsed.error?.message) msg = `HTTP ${res.status}: ${parsed.error.message}`;
+      } catch {
+        msg = `HTTP ${res.status}: ${text.slice(0, 160)}`;
+      }
+      return {
+        configured: true,
+        ok: false,
+        latencyMs: Date.now() - start,
+        error: msg,
+      };
+    }
+
+    const json = JSON.parse(text) as {
+      items?: Array<{ snippet?: { title?: string } }>;
+    };
+    const sampleTitle = (json.items?.[0]?.snippet?.title ?? '').trim().slice(0, 70) || undefined;
+    return {
+      configured: true,
+      ok: true,
+      latencyMs: Date.now() - start,
+      sampleTitle,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Diagnostic check for Google Trends Indonesia RSS feed (free, no API key required).
+ */
+export async function testGoogleTrendsAccess(): Promise<GoogleTrendsDiagnosticResult> {
+  const start = Date.now();
+  try {
+    const items = await fetchGoogleTrendsIndonesia();
+    if (items.length === 0) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        itemCount: 0,
+        error: 'Feed RSS merespons kosong (0 item tren)',
+      };
+    }
+    const top = items[0];
+    const topTrend = top.approxTraffic ? `${top.title} (${top.approxTraffic})` : top.title;
+    return {
+      ok: true,
+      latencyMs: Date.now() - start,
+      itemCount: items.length,
+      topTrend: topTrend.slice(0, 70),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export function buildTrendingKeyboard(activeNicheKey = 'umum'): InlineKeyboard {
   const kb = new InlineKeyboard();
   TRENDING_NICHES.forEach((n, idx) => {

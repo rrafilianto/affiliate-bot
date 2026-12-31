@@ -24,7 +24,20 @@ describe('diagnostics.service', () => {
         replyQuotaUsed: 1,
         replyQuotaTotal: 1000,
         insightsPermissionOk: true,
+        readRepliesPermissionOk: true,
         warnings: [],
+      },
+      youtube: {
+        configured: true,
+        ok: true,
+        latencyMs: 190,
+        sampleTitle: 'Review Kipas Mini Portable Viral',
+      },
+      googleTrends: {
+        ok: true,
+        latencyMs: 140,
+        itemCount: 10,
+        topTrend: 'Sunscreen Spray (50K+)',
       },
     };
 
@@ -32,6 +45,9 @@ describe('diagnostics.service', () => {
     expect(html).toContain('Terhubung (120ms)');
     expect(html).toContain('@radardiskon_id');
     expect(html).toContain('Post 1/250 | Reply 1/1000');
+    expect(html).toContain('threads_read_replies');
+    expect(html).toContain('YouTube Data API v3: OK (190ms)');
+    expect(html).toContain('Google Trends ID: OK (140ms, 10 tren)');
     expect(html).toContain('Oranye');
   });
 

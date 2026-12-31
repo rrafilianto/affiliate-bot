@@ -905,7 +905,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await publishNextFromQueue(bot, 'Manual /postnow');
   });
 
-  // /test [ai|threads]
+  // /test [ai|threads|trend]
   bot.command('test', async (ctx) => {
     const arg = ctx.match.trim().toLowerCase();
     let scope: DiagnosticScope = 'all';
@@ -913,9 +913,11 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       scope = 'ai';
     } else if (arg === 'threads') {
       scope = 'threads';
+    } else if (['trend', 'trends', 'trending', 'youtube', 'yt', 'google'].includes(arg)) {
+      scope = 'trend';
     } else if (arg !== '') {
       await ctx.reply(
-        'Format: <code>/test</code> (semua), <code>/test ai</code>, atau <code>/test threads</code>.',
+        'Format: <code>/test</code> (semua), <code>/test ai</code>, <code>/test threads</code>, atau <code>/test trend</code>.',
         { parse_mode: 'HTML' },
       );
       return;
@@ -926,7 +928,9 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         ? '🧠 Sedang mengetes AI 9Router (Caption & Vision)…'
         : scope === 'threads'
           ? '🧵 Sedang mengetes koneksi & izin Threads API…'
-          : '🩺 Sedang mengetes Supabase, AI 9Router (Caption & Vision), dan Threads API…',
+          : scope === 'trend'
+            ? '🔥 Sedang mengetes YouTube Data API v3 & Google Trends ID…'
+            : '🩺 Sedang mengetes Supabase, AI 9Router, Threads API, YouTube & Google Trends…',
     );
 
     try {

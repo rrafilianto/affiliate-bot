@@ -2,9 +2,15 @@ import { getSettings } from '../db/settings.repo.js';
 import { countQueuedItems } from '../db/queue.repo.js';
 import { testNineRouterAI, type NineRouterTestResult } from './ai.service.js';
 import { testThreadsAccess, type ThreadsAccessTestResult } from '../publishers/threads.publisher.js';
+import {
+  testGoogleTrendsAccess,
+  testYouTubeTrendsAccess,
+  type GoogleTrendsDiagnosticResult,
+  type YouTubeDiagnosticResult,
+} from './trending.service.js';
 import { escapeHtml } from '../telegram/formatters.js';
 
-export type DiagnosticScope = 'all' | 'ai' | 'threads';
+export type DiagnosticScope = 'all' | 'ai' | 'threads' | 'trend';
 
 export interface SupabaseTestResult {
   ok: boolean;
@@ -19,6 +25,8 @@ export interface DiagnosticsResult {
   supabase?: SupabaseTestResult;
   ai?: NineRouterTestResult;
   threads?: ThreadsAccessTestResult;
+  youtube?: YouTubeDiagnosticResult;
+  googleTrends?: GoogleTrendsDiagnosticResult;
 }
 
 async function testSupabaseConnection(): Promise<SupabaseTestResult> {
@@ -41,13 +49,15 @@ async function testSupabaseConnection(): Promise<SupabaseTestResult> {
 }
 
 export async function runDiagnostics(scope: DiagnosticScope = 'all'): Promise<DiagnosticsResult> {
-  const [supabase, ai, threads] = await Promise.all([
+  const [supabase, ai, threads, youtube, googleTrends] = await Promise.all([
     scope === 'all' ? testSupabaseConnection() : Promise.resolve(undefined),
     scope === 'all' || scope === 'ai' ? testNineRouterAI() : Promise.resolve(undefined),
     scope === 'all' || scope === 'threads' ? testThreadsAccess() : Promise.resolve(undefined),
+    scope === 'all' || scope === 'trend' ? testYouTubeTrendsAccess() : Promise.resolve(undefined),
+    scope === 'all' || scope === 'trend' ? testGoogleTrendsAccess() : Promise.resolve(undefined),
   ]);
 
-  return { scope, supabase, ai, threads };
+  return { scope, supabase, ai, threads, youtube, googleTrends };
 }
 
 export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
@@ -55,6 +65,7 @@ export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
     all: '🩺 <b>Hasil Test Koneksi Bot</b>',
     ai: '🧠 <b>Hasil Test AI 9Router</b>',
     threads: '🧵 <b>Hasil Test Akses Threads API</b>',
+    trend: '🔥 <b>Hasil Test YouTube &amp; Google Trends</b>',
   };
 
   const lines: string[] = [titleMap[res.scope]];
@@ -146,6 +157,41 @@ export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
     if (res.threads.warnings.length > 0 && res.threads.enabled) {
       for (const w of res.threads.warnings.slice(0, 2)) {
         lines.push(`• ⚠️ <code>${escapeHtml(w.slice(0, 180))}</code>`);
+      }
+    }
+  }
+
+  if (res.youtube || res.googleTrends) {
+    lines.push('');
+    lines.push('<b>🔥 Sumber Tren (ID):</b>');
+
+    if (res.youtube) {
+      if (!res.youtube.configured) {
+        lines.push('• ⚠️ YouTube Data API v3: <b>Belum dikonfigurasi</b> (<code>YOUTUBE_API_KEY</code> kosong)');
+      } else if (res.youtube.ok) {
+        const sample = res.youtube.sampleTitle
+          ? ` — contoh: <i>"${escapeHtml(res.youtube.sampleTitle)}"</i>`
+          : '';
+        lines.push(`• ✅ YouTube Data API v3: OK (${res.youtube.latencyMs}ms)${sample}`);
+      } else {
+        lines.push(
+          `• ❌ YouTube Data API v3 (${res.youtube.latencyMs}ms): <code>${escapeHtml((res.youtube.error ?? 'unknown').slice(0, 180))}</code>`,
+        );
+      }
+    }
+
+    if (res.googleTrends) {
+      if (res.googleTrends.ok) {
+        const top = res.googleTrends.topTrend
+          ? ` — top: <i>"${escapeHtml(res.googleTrends.topTrend)}"</i>`
+          : '';
+        lines.push(
+          `• ✅ Google Trends ID: OK (${res.googleTrends.latencyMs}ms, ${res.googleTrends.itemCount ?? 0} tren)${top}`,
+        );
+      } else {
+        lines.push(
+          `• ❌ Google Trends ID (${res.googleTrends.latencyMs}ms): <code>${escapeHtml((res.googleTrends.error ?? 'unknown').slice(0, 180))}</code>`,
+        );
       }
     }
   }
