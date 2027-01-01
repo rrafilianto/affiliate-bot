@@ -270,7 +270,27 @@ describe('formatters & sanitization', () => {
     const queueFullKb = JSON.stringify(buildQueueKeyboard(qItems, failedItems).inline_keyboard);
     expect(queueFullKb).not.toContain('q:up:10');
     expect(queueFullKb).toContain('q:up:11');
+    expect(queueFullKb).toContain('q:edit:10');
+    expect(queueFullKb).toContain('q:edit:11');
+    expect(queueFullKb).toContain('q:edit:12');
     expect(queueFullKb).toContain('q:retry:12');
+
+    // Verify reopened queue drafts display the Mode Edit Antrean hint
+    const reopenedDiscHtml = buildDiscussionPreviewHtml({
+      ...discussionItem,
+      status: 'draft',
+      queued_at: new Date().toISOString(),
+    });
+    expect(reopenedDiscHtml).toContain('Mode Edit Antrean');
+
+    const reopenedProdHtml = buildDraftPreviewCaption({
+      ...discussionItem,
+      post_type: 'product',
+      shopee_url: 'https://s.shopee.co.id/test',
+      status: 'draft',
+      queued_at: new Date().toISOString(),
+    });
+    expect(reopenedProdHtml).toContain('Mode Edit Antrean');
 
     // Verify /balas reply assistant HTML & keyboard
     const replyHtml = formatReplyAssistHtml({

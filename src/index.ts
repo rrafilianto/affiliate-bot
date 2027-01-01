@@ -34,7 +34,7 @@ async function main(): Promise<void> {
       { command: 'stok', description: 'Buat 3-6 draft organik sekaligus (/stok 3)' },
       { command: 'balas', description: 'Asisten balas cepat post orang (teks/SS)' },
       { command: 'komen', description: 'Scan & balas komentar masuk di post kita' },
-      { command: 'antrean', description: 'Kelola antrean (prioritas, post, retry, hapus)' },
+      { command: 'antrean', description: 'Kelola & edit antrean (prioritas, post, retry, hapus)' },
       { command: 'report', description: 'Laporan performa & A/B (/report 7|14|30)' },
       { command: 'test', description: 'Tes koneksi Supabase, AI, Threads & tren' },
       { command: 'cleanup', description: 'Bersihkan draft (>24j) & file post (>14h)' },

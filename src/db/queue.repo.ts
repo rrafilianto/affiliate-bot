@@ -56,12 +56,18 @@ export async function updateQueueItem(
 }
 
 export async function enqueueDraft(id: number): Promise<QueueItem | null> {
+  const existing = await getQueueItemById(id);
+  if (!existing || existing.status !== 'draft') {
+    return null;
+  }
+
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('queue_items')
     .update({
       status: 'queued' satisfies QueueStatus,
-      queued_at: new Date().toISOString(),
+      // Preserve original queued_at when re-enqueuing an item reopened from /antrean
+      queued_at: existing.queued_at ?? new Date().toISOString(),
       last_error: null,
     })
     .eq('id', id)
@@ -71,6 +77,29 @@ export async function enqueueDraft(id: number): Promise<QueueItem | null> {
 
   if (error) {
     throw new Error(`Gagal memasukkan draft #${id} ke antrean: ${error.message}`);
+  }
+  return (data as QueueItem) ?? null;
+}
+
+/**
+ * Pulls a queued or failed item back to 'draft' status so the user can safely edit it
+ * without the scheduler posting it mid-edit. Preserves priority & queued_at so re-enqueuing
+ * restores its original queue position.
+ */
+export async function reopenQueueItemAsDraft(id: number): Promise<QueueItem | null> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('queue_items')
+    .update({
+      status: 'draft' satisfies QueueStatus,
+    })
+    .eq('id', id)
+    .in('status', ['queued', 'failed'])
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal membuka ulang item #${id} ke mode draft: ${error.message}`);
   }
   return (data as QueueItem) ?? null;
 }

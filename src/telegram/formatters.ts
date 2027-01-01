@@ -96,6 +96,11 @@ export function buildDraftPreviewCaption(
   const extraCount = textOnly ? 0 : (item.extra_image_public_urls?.length ?? 0);
   const lines = [
     `📝 <b>Preview Draft #${item.id}</b>`,
+    ...(item.status === 'draft' && item.queued_at
+      ? [
+          '✏️ <i>Mode Edit Antrean — selesai edit, tap <b>✅ Masuk Antrean</b> untuk mengembalikan ke urutan semula.</i>',
+        ]
+      : []),
     `📦 <b>${escapeHtml(item.product_name)}</b>`,
     `💰 ${priceLine}`,
     textOnly
@@ -200,6 +205,11 @@ export function buildDiscussionPreviewHtml(item: QueueItem): string {
 
   const lines = [
     `💬 <b>Preview Draft Diskusi #${item.id}</b>`,
+    ...(item.status === 'draft' && item.queued_at
+      ? [
+          '✏️ <i>Mode Edit Antrean — selesai edit, tap <b>✅ Masuk Antrean</b> untuk mengembalikan ke urutan semula.</i>',
+        ]
+      : []),
     `📌 <b>${escapeHtml(item.product_name)}</b>`,
     `🎭 Mode: <b>${modeLabel}</b> | 🏷️ Tag: <b>${item.use_topic_tag ? `ON (${escapeHtml(item.topic_tag ?? '-')})` : 'OFF'}</b>${extraSuffix}`,
     '',
@@ -276,20 +286,22 @@ export function buildDraftEditKeyboard(item: QueueItem): InlineKeyboard {
 
 export function buildQueueKeyboard(items: QueueItem[], failedItems: QueueItem[] = []): InlineKeyboard {
   const kb = new InlineKeyboard();
-  // Show direct Priority Up, Post & Delete buttons for the top 6 queued items
+  // Show direct Priority Up, Edit, Post & Delete buttons for the top 6 queued items
   items.slice(0, 6).forEach((item, idx) => {
     if (idx > 0) {
       kb.text(`⬆️ #${item.id}`, `q:up:${item.id}`);
     }
-    kb.text(`🚀 Post #${item.id}`, `q:post:${item.id}`)
+    kb.text(`✏️ #${item.id}`, `q:edit:${item.id}`)
+      .text(idx === 0 ? `🚀 Post #${item.id}` : `🚀 #${item.id}`, `q:post:${item.id}`)
       .text(`🗑 #${item.id}`, `q:del:${item.id}`)
       .row();
   });
 
-  // Show direct Retry & Delete buttons for failed items (up to 4)
+  // Show direct Edit, Retry & Delete buttons for failed items (up to 4)
   for (const failed of failedItems.slice(0, 4)) {
-    kb.text(`🔁 Retry #${failed.id}`, `q:retry:${failed.id}`)
-      .text(`🗑 Hapus #${failed.id}`, `q:del:${failed.id}`)
+    kb.text(`✏️ #${failed.id}`, `q:edit:${failed.id}`)
+      .text(`🔁 Retry #${failed.id}`, `q:retry:${failed.id}`)
+      .text(`🗑 #${failed.id}`, `q:del:${failed.id}`)
       .row();
   }
 
@@ -488,7 +500,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /stok — Buat 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 rumah</code>)',
     '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau screenshot + caption <code>/balas</code>)',
     '• /komen — Scan &amp; balas komentar masuk di postinganmu (dengan konteks riwayat saling balas)',
-    '• /antrean — Kelola antrean &amp; item gagal (naikkan prioritas, post sekarang, retry, hapus)',
+    '• /antrean — Kelola &amp; edit antrean atau item gagal (edit via tombol ✏️ atau <code>/antrean edit ID</code>, naikkan prioritas, post sekarang, retry, hapus)',
     '• /report — Laporan performa (avg &amp; total) &amp; eksperimen A/B (default 7 hari, bisa <code>/report 14</code> atau <code>/report 30</code>)',
     '• /test — Tes koneksi Supabase, AI, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
     '• /cleanup — Bersihkan draft menggantung (&gt;24 jam) &amp; file Storage post lama (&gt;14 hari)',
@@ -572,7 +584,12 @@ export function formatQueueListMessage(
   }
 
   lines.push('');
-  lines.push('Tap tombol di bawah untuk naikkan prioritas (<b>⬆️</b>), <b>🚀 Post</b>, <b>🔁 Retry</b>, atau <b>🗑 Hapus</b>.');
+  lines.push(
+    'Tap tombol di bawah untuk <b>✏️ Edit</b>, naikkan prioritas (<b>⬆️</b>), <b>🚀 Post</b>, <b>🔁 Retry</b>, atau <b>🗑 Hapus</b>.',
+  );
+  if (total > 6) {
+    lines.push('<i>Tip: untuk edit item di luar 6 teratas, ketik <code>/antrean edit ID</code>.</i>');
+  }
   return lines.join('\n');
 }
 

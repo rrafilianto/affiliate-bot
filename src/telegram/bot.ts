@@ -11,6 +11,7 @@ import {
   getQueueItemById,
   listFailedItems,
   listQueuedItems,
+  reopenQueueItemAsDraft,
   updateQueueItem,
 } from '../db/queue.repo.js';
 import {
@@ -703,6 +704,105 @@ async function refreshPreviewMessage(ctx: Context, item: QueueItem, newBannerBuf
   }
 }
 
+async function sendEditableDraftCard(bot: Bot, chatId: number, item: QueueItem): Promise<void> {
+  if (item.post_type === 'discussion') {
+    await bot.api.sendMessage(chatId, buildDiscussionPreviewHtml(item), {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: buildDiscussionKeyboard(item),
+    });
+    return;
+  }
+
+  const caption = buildDraftPreviewCaption(item);
+  const keyboard = buildDraftKeyboard(item);
+
+  if (isTextOnlyProduct(item)) {
+    await bot.api.sendMessage(chatId, caption, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+    return;
+  }
+
+  try {
+    if (item.banner_image_path) {
+      const bannerBuf = await downloadImageFromStorage(item.banner_image_path);
+      await bot.api.sendPhoto(chatId, new InputFile(bannerBuf, `banner-${item.id}.png`), {
+        caption,
+        parse_mode: 'HTML',
+        reply_markup: keyboard,
+      });
+      return;
+    }
+    if (item.banner_public_url) {
+      await bot.api.sendPhoto(chatId, item.banner_public_url, {
+        caption,
+        parse_mode: 'HTML',
+        reply_markup: keyboard,
+      });
+      return;
+    }
+  } catch (err) {
+    console.warn(`[antrean:edit] Gagal kirim foto preview #${item.id}, fallback teks:`, err);
+  }
+
+  await bot.api.sendMessage(chatId, caption, {
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    reply_markup: keyboard,
+  });
+}
+
+async function reopenAndSendDraftCard(
+  bot: Bot,
+  chatId: number,
+  itemId: number,
+): Promise<{ ok: boolean; reopened: boolean; message: string }> {
+  const reopened = await reopenQueueItemAsDraft(itemId);
+  if (reopened) {
+    await sendEditableDraftCard(bot, chatId, reopened);
+    return {
+      ok: true,
+      reopened: true,
+      message: `✏️ #${itemId} dibuka ke mode edit. Selesai edit, tap ✅ Masuk Antrean lagi.`,
+    };
+  }
+
+  const existing = await getQueueItemById(itemId);
+  if (!existing) {
+    return { ok: false, reopened: false, message: `Item #${itemId} tidak ditemukan.` };
+  }
+  if (existing.status === 'draft') {
+    await sendEditableDraftCard(bot, chatId, existing);
+    return {
+      ok: true,
+      reopened: false,
+      message: `✏️ #${itemId} sudah dalam mode draft — preview dibuka kembali.`,
+    };
+  }
+  if (existing.status === 'posting') {
+    return {
+      ok: false,
+      reopened: false,
+      message: `⏳ Item #${itemId} sedang diposting sekarang, tidak bisa diedit.`,
+    };
+  }
+  if (existing.status === 'posted') {
+    return {
+      ok: false,
+      reopened: false,
+      message: `✅ Item #${itemId} sudah terposting di Threads.`,
+    };
+  }
+  return {
+    ok: false,
+    reopened: false,
+    message: `Item #${itemId} berstatus "${existing.status}" dan tidak bisa diedit.`,
+  };
+}
+
 function nextCaptionStyle(current: CaptionStyle): CaptionStyle {
   const order: CaptionStyle[] = ['variatif', 'santai', 'to_the_point'];
   const idx = order.indexOf(current);
@@ -979,8 +1079,32 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
     await ctx.reply('❌ Input dibatalkan.');
   });
 
-  // /antrean
+  // /antrean [edit <id>]
   bot.command('antrean', async (ctx) => {
+    const arg = ctx.match.trim();
+    const editMatch = arg.match(/^edit\s+#?(\d+)$/i);
+    if (editMatch) {
+      const targetId = Number(editMatch[1]);
+      const chatId = ctx.chat?.id;
+      if (!chatId || !Number.isInteger(targetId) || targetId <= 0) {
+        await ctx.reply('Format: <code>/antrean edit 12</code>', { parse_mode: 'HTML' });
+        return;
+      }
+      const res = await reopenAndSendDraftCard(bot, chatId, targetId);
+      if (!res.ok) {
+        await ctx.reply(`ℹ️ ${escapeHtml(res.message)}`, { parse_mode: 'HTML' });
+      }
+      return;
+    }
+
+    if (arg && /^edit\b/i.test(arg)) {
+      await ctx.reply(
+        'Format edit antrean: <code>/antrean edit ID</code> (contoh: <code>/antrean edit 12</code>).',
+        { parse_mode: 'HTML' },
+      );
+      return;
+    }
+
     const [settings, items, totalCount, failedItems] = await Promise.all([
       getSettings(),
       listQueuedItems(20),
@@ -2501,7 +2625,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
-      // 2. Interactive /antrean buttons (q:refresh, q:up:<id>, q:del:<id>, q:post:<id>, q:retry:<id>)
+      // 2. Interactive /antrean buttons (q:refresh, q:up:<id>, q:edit:<id>, q:del:<id>, q:post:<id>, q:retry:<id>)
       if (data.startsWith('q:')) {
         const [, qAction, qIdStr] = data.split(':');
 
@@ -2541,6 +2665,22 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             await ctx.answerCallbackQuery({ text: `⬆️ #${qId} naik ke urutan teratas!` });
           }
           await refreshQueueView();
+          return;
+        }
+
+        if (qAction === 'edit') {
+          if (!chatId) {
+            await ctx.answerCallbackQuery({ text: 'Chat tidak ditemukan.' });
+            return;
+          }
+          const res = await reopenAndSendDraftCard(bot, chatId, qId);
+          await ctx.answerCallbackQuery({
+            text: res.message.slice(0, 195),
+            show_alert: !res.ok,
+          });
+          if (res.reopened) {
+            await refreshQueueView();
+          }
           return;
         }
 

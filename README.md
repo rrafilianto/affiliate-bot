@@ -101,7 +101,7 @@ pm2 logs shopee-affiliate-bot
 - `/stok [1-6] [topik]` — Buat 3–6 draft organik sekaligus dari produk tren berbeda + tombol masukkan semua ke antrean
 - `/balas [teks]` — Asisten balas cepat post Threads orang lain (mendukung teks & screenshot)
 - `/komen` — Scan & balas komentar masuk di postinganmu dengan konteks riwayat saling balas
-- `/antrean` — Kelola antrean aktif & item gagal (tombol Prioritas `⬆️`, Post `🚀`, Retry `🔁`, & Hapus `🗑`)
+- `/antrean` — Kelola & edit antrean aktif atau item gagal (tombol Edit `✏️` / `/antrean edit ID`, Prioritas `⬆️`, Post `🚀`, Retry `🔁`, & Hapus `🗑`)
 - `/report [1-90]` — Tarik metrik Threads Insights (avg & total), perbandingan A/B, & Top 3 Post Terbaik (default 7 hari, tombol 7/14/30 hari)
 - `/test [ai|threads|trend]` — Tes koneksi Supabase, AI (Caption & Vision), Threads API, YouTube & Google Trends
 - `/cleanup` — Bersihkan draft menggantung (>24 jam) & file Storage post lama (>14 hari) secara manual
