@@ -779,16 +779,88 @@ export interface GenerateIncomingCommentReplyInput {
   avoidPrevious?: string[];
 }
 
-const ASKING_FOR_LINK_RE =
-  /(?:link|tautan|beli\s*(?:di|nya)?|toko|spill|checkout|co\b|keranjang|harga|berapa|dm|kirim|mau\s*beli|order|shopee)/i;
+const EXTERNAL_URL_RE =
+  /(?:https?:\/\/\S+|www\.\S+|\b(?:s\.shopee\.co\.id|shopee\.co\.id|shope\.ee|vt\.tiktok\.com|vm\.tiktok\.com|tokopedia\.link|tokopedia\.com|bit\.ly|s\.lazada\.co\.id|blibli\.app\.link)\/\S*)/i;
+
+export function containsExternalUrl(text: string): boolean {
+  return EXTERNAL_URL_RE.test(text);
+}
+
+/**
+ * Conservative heuristic fallback for detecting whether a commenter is genuinely
+ * asking for our product link, shop, or price (used only if AI JSON intent parsing fails).
+ * Explicitly ignores comments containing external URLs (e.g. other affiliates self-promoting)
+ * and casual statements mentioning "beli", "harga", "toko", "spill", or "shopee".
+ */
+const EXPLICIT_LINK_REQUEST_RE =
+  /(?:\b(?:link(?:nya)?|tautan(?:nya)?|etalase(?:nya)?|keranjang(?:\s*kuning)?)\b|\b(?:minta|bagi|share|kasih|kirim|spill|spil|dm|drop|mana|ada)\s+(?:link|tautan|toko|tokonya|produk|barang|etalase)\b|\b(?:beli|order|checkout|co|dapet|dapat)\s*(?:nya\s*)?(?:di\s*mana|dimana|di\s*toko\s*mana)\b|\bmau\s+(?:beli|order|checkout|co)\b|\b(?:toko(?:nya)?|nama\s*toko)\s*(?:apa|mana|dimana|di\s*mana)\b|\b(?:harga(?:nya)?\s*(?:berapa|brp|berapaan|kisaran)|berapa(?:an)?\s*(?:harga|harganya|duit|rp|rupiah)|berapaan|brp(?:an)?)\b)/i;
+
+const SELF_SHARING_LINK_RE =
+  /\b(?:cek\s+(?:sekarang|disini|di\s*sini|link\s*ini)|buruan\s+cek|aku\s+(?:ikut\s+)?spill|ikut\s+spill|nih\s+link|ini\s+link|link(?:nya)?\s+(?:di\s*sini|disini))\b/i;
+
+export function isLikelyAskingForLink(commentText: string): boolean {
+  const trimmed = commentText.trim();
+  if (!trimmed) return false;
+  if (containsExternalUrl(trimmed)) return false;
+  if (SELF_SHARING_LINK_RE.test(trimmed)) return false;
+  return EXPLICIT_LINK_REQUEST_RE.test(trimmed);
+}
+
+export function parseIncomingCommentDraftResponse(
+  raw: string,
+  allowLinkOffer: boolean,
+  fallbackIncludeLink: boolean,
+): { reply: string; includeLink: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { reply: '', includeLink: allowLinkOffer && fallbackIncludeLink };
+  }
+
+  if (allowLinkOffer) {
+    try {
+      const parsed = parseJsonFromModel<{ include_link?: unknown; reply?: unknown }>(trimmed);
+      if (typeof parsed.reply === 'string' && parsed.reply.trim().length > 0) {
+        const reply = parsed.reply.replace(/^["'`]+|["'`]+$/g, '').trim();
+        const aiWantsLink =
+          parsed.include_link === true ||
+          (typeof parsed.include_link === 'string' && parsed.include_link.toLowerCase() === 'true');
+        return {
+          reply,
+          includeLink: aiWantsLink,
+        };
+      }
+    } catch {
+      // Handle slightly truncated JSON cleanly so raw JSON braces never leak into Telegram
+      const partialReplyMatch = trimmed.match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/);
+      if (partialReplyMatch && partialReplyMatch[1].trim().length > 0) {
+        const unescaped = partialReplyMatch[1].replace(/\\"/g, '"').replace(/\\n/g, '\n').trim();
+        const partialInclude = /"include_link"\s*:\s*true\b/i.test(trimmed);
+        return {
+          reply: unescaped,
+          includeLink: partialInclude,
+        };
+      }
+    }
+  }
+
+  const cleaned = trimmed.replace(/^["'`]+|["'`]+$/g, '').trim();
+  return {
+    reply: cleaned,
+    includeLink: allowLinkOffer && fallbackIncludeLink,
+  };
+}
 
 export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentReplyInput): {
   systemPrompt: string;
   userPrompt: string;
+  allowLinkOffer: boolean;
   shouldIncludeLink: boolean;
 } {
   const hasShopeeUrl = Boolean(input.shopeeUrl?.trim());
-  const shouldIncludeLink = hasShopeeUrl && ASKING_FOR_LINK_RE.test(input.commentText);
+  const commenterSharedUrl = containsExternalUrl(input.commentText);
+  // Hard guardrail: NEVER offer our product link if the post has none or if the commenter posted an external URL
+  const allowLinkOffer = hasShopeeUrl && !commenterSharedUrl;
+  const shouldIncludeLink = allowLinkOffer && isLikelyAskingForLink(input.commentText);
 
   const avoidList = (input.avoidPrevious ?? [])
     .map((s) => s.replace(/\s+/g, ' ').trim())
@@ -806,9 +878,17 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
       'Konteks post ini adalah UTAS CERITA BERSAMBUNG (4 bagian). Pahami keseluruhan alur cerita dari Bagian 1 sampai akhir, lalu balas dengan empatik, hangat, dan nyambung dengan bagian cerita yang sedang ditanggapi komentator.',
   };
 
-  const linkInstruction = shouldIncludeLink
-    ? '- Komentator menanyakan link/produk/harga: jawab ramah & informatif lalu arahkan secara halus ke link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "cek langsung di sini ya 👇").'
-    : '- JANGAN jualan & JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).';
+  const linkInstruction = allowLinkOffer
+    ? [
+        '- Post kita memiliki link produk Shopee, TETAPI kamu wajib menilai niat komentator lewat field "include_link":',
+        '  • Set "include_link": true HANYA jika komentator secara eksplisit meminta link, menanyakan tempat beli/toko/etalase, atau menanyakan harga/cara order produk yang kita bahas (dan kita belum mengirim linknya di riwayat percakapan sebelumnya). Jika true, akhiri balasan dengan kalimat pengantar halus seperti "cek langsung di sini ya 👇" TANPA menulis URL sendiri.',
+        '  • Set "include_link": false jika komentator hanya nimbrung santai, berbagi pengalaman/cerita pribadi (meski menyebut kata "beli", "harga", "toko", atau "Shopee"), ikut merekomendasikan/spill produk lain, menitip promo sendiri, mengucapkan terima kasih, atau komentar umum. Jika false, JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL.',
+        '- Kembalikan HANYA JSON valid dengan format persis: { "include_link": true/false, "reply": "teks balasan tanpa URL" }',
+      ].join('\n')
+    : [
+        '- JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).',
+        '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
+      ].join('\n');
 
   const hasHistory = Boolean(input.conversationHistory && input.conversationHistory.length > 0);
   const systemPrompt = [
@@ -823,7 +903,6 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
         ]
       : []),
     linkInstruction,
-    '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
   ].join('\n');
 
   const kindLabelMap: Record<CommentPostKind, string> = {
@@ -899,6 +978,7 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
   return {
     systemPrompt,
     userPrompt: userLines.join('\n'),
+    allowLinkOffer,
     shouldIncludeLink,
   };
 }
@@ -912,35 +992,38 @@ export async function generateIncomingCommentReplyDraft(
 ): Promise<string> {
   const env = getEnv();
   const client = getAIClient();
-  const { systemPrompt, userPrompt, shouldIncludeLink } = buildIncomingCommentReplyPrompts(input);
+  const { systemPrompt, userPrompt, allowLinkOffer, shouldIncludeLink } =
+    buildIncomingCommentReplyPrompts(input);
 
   try {
     const res = await client.chat.completions.create({
       model: env.NINEROUTER_CAPTION_MODEL,
       temperature: 0.9,
-      max_tokens: 180,
+      max_tokens: allowLinkOffer ? 260 : 180,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
     });
 
-    let body = (res.choices[0]?.message?.content ?? '')
-      .replace(/^["'`]+|["'`]+$/g, '')
-      .trim();
+    const rawContent = res.choices[0]?.message?.content ?? '';
+    const parsed = parseIncomingCommentDraftResponse(rawContent, allowLinkOffer, shouldIncludeLink);
+    let body = parsed.reply;
+    const finalIncludeLink = allowLinkOffer && parsed.includeLink;
 
     if (!body) {
-      body = shouldIncludeLink
+      body = finalIncludeLink
         ? 'Ini link produknya ya kak, semoga cocok 👇'
         : input.postKind === 'spill'
           ? 'Wah makasih banyak udah spill kak! Itu pemakaiannya awet kah?'
           : 'Makasih banyak udah mampir & komen ya! Boleh banget share pengalamanmu juga 🙌';
     }
 
-    if (shouldIncludeLink && input.shopeeUrl) {
+    if (finalIncludeLink && input.shopeeUrl) {
       return fitCaptionWithUrl(body.replaceAll(input.shopeeUrl, '').trim(), input.shopeeUrl, 480);
     }
-    return body.slice(0, 480);
+    const cleanBody = input.shopeeUrl ? body.replaceAll(input.shopeeUrl, '').trim() : body;
+    return cleanBody.slice(0, 480);
   } catch (err) {
     console.warn('[ai:comment-reply] Fallback template:', err);
     if (shouldIncludeLink && input.shopeeUrl) {

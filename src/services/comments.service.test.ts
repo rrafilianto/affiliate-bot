@@ -8,6 +8,9 @@ import {
 } from './comments.service.js';
 import {
   buildIncomingCommentReplyPrompts,
+  containsExternalUrl,
+  isLikelyAskingForLink,
+  parseIncomingCommentDraftResponse,
   resolveCommentPostKind,
 } from './ai.service.js';
 import type { BotSettings, IncomingComment, PostLog } from '../types/index.js';
@@ -290,5 +293,84 @@ describe('comments.service', () => {
       'Coba kipas merk X kak!',
       'Dulu belinya di toko mana kak?',
     ]);
+  });
+
+  it('blocks auto-attaching product links when commenter shares an external URL or makes casual statements', () => {
+    // Regression: commenter drops their own Shopee affiliate URL on our Obrolan post (contains "shopee" & ".co.")
+    const affiliateComment =
+      'Alat dapur yang beneran kepakai tiap hari salah satunya air fryer ini kak, lagi murah banget. Buruan cek sekarang: https://s.shopee.co.id/8KsGJ8Bx9g';
+    expect(containsExternalUrl(affiliateComment)).toBe(true);
+    expect(isLikelyAskingForLink(affiliateComment)).toBe(false);
+
+    const obrolanWithLink = buildIncomingCommentReplyPrompts({
+      postTitle: 'Diskusi: Chopper mini SAMONO SW-MC200',
+      postKind: 'obrolan',
+      postCaption: 'Alat dapur apa yang paling sering kepake di rumah kalian?',
+      shopeeUrl: 'https://s.shopee.co.id/3Vn1kMw7QA',
+      commenterUsername: 'puputsaputri8901',
+      commentText: affiliateComment,
+    });
+    expect(obrolanWithLink.allowLinkOffer).toBe(false);
+    expect(obrolanWithLink.shouldIncludeLink).toBe(false);
+    expect(obrolanWithLink.systemPrompt).toContain('JANGAN jualan');
+
+    // Bare Shopee/TikTok domains without https:// are also blocked
+    expect(containsExternalUrl('Cek di s.shopee.co.id/abc123 murah banget')).toBe(true);
+    expect(isLikelyAskingForLink('Cek di s.shopee.co.id/abc123 murah banget')).toBe(false);
+
+    // Casual statements mentioning beli / harga / toko / shopee / spill / admin / choco should NOT trigger fallback link
+    expect(isLikelyAskingForLink('Aku kemarin beli di toko sebelah harga 50rb awet banget')).toBe(false);
+    expect(isLikelyAskingForLink('Di shopee banyak banget yang murah kok')).toBe(false);
+    expect(isLikelyAskingForLink('Ikut spill ya kak, aku pakai merk Philips')).toBe(false);
+    expect(isLikelyAskingForLink('Admin ramah banget, warna choco nya cakep')).toBe(false);
+    expect(isLikelyAskingForLink('Coba merk X kak, linknya di sini aja')).toBe(false);
+
+    // Genuine link/buy/price requests DO trigger heuristic
+    expect(isLikelyAskingForLink('Linknya mana kak?')).toBe(true);
+    expect(isLikelyAskingForLink('Spill link dong kak')).toBe(true);
+    expect(isLikelyAskingForLink('Beli dimana kak? Harganya berapa?')).toBe(true);
+    expect(isLikelyAskingForLink('Kak mau beli dong, toko mana ya?')).toBe(true);
+    expect(isLikelyAskingForLink('Berapaan kak?')).toBe(true);
+
+    // JSON AI intent parser respects AI include_link=false even when fallback heuristic was true
+    const aiDeclined = parseIncomingCommentDraftResponse(
+      '{"include_link": false, "reply": "Wah keren kak, awet banget ya!"}',
+      true,
+      true,
+    );
+    expect(aiDeclined).toEqual({
+      reply: 'Wah keren kak, awet banget ya!',
+      includeLink: false,
+    });
+
+    // JSON AI intent parser honors AI include_link=true when allowLinkOffer=true
+    const aiApproved = parseIncomingCommentDraftResponse(
+      '```json\n{"include_link": true, "reply": "Boleh cek di sini ya kak 👇"}\n```',
+      true,
+      false,
+    );
+    expect(aiApproved).toEqual({
+      reply: 'Boleh cek di sini ya kak 👇',
+      includeLink: true,
+    });
+
+    // Hard guardrail: even if raw JSON says include_link=true, allowLinkOffer=false forces includeLink=false
+    const blocked = parseIncomingCommentDraftResponse(
+      'Wah malah nyasar ke air fryer nih kak 😂 Anyway makasih infonya!',
+      false,
+      false,
+    );
+    expect(blocked.includeLink).toBe(false);
+
+    // Truncated JSON fallback extracts reply cleanly without leaking braces
+    const truncated = parseIncomingCommentDraftResponse(
+      '{"include_link": false, "reply": "Wah seru banget kak ceritanya',
+      true,
+      true,
+    );
+    expect(truncated).toEqual({
+      reply: 'Wah seru banget kak ceritanya',
+      includeLink: false,
+    });
   });
 });
