@@ -465,34 +465,40 @@ export function formatTemplateMessage(): string {
 }
 
 export function formatHelpMessage(settings: BotSettings): string {
+  const cmtInterval = settings.comment_check_interval_hours ?? 2;
+  const cmtDays = settings.comment_lookback_days ?? 7;
+  const cmtScheduleLine =
+    cmtInterval > 0
+      ? `• Cek Komentar: <b>Tiap ${cmtInterval} jam</b> (${cmtDays} hari terakhir, jam tenang 23:00–07:00)`
+      : '• Cek Komentar: <b>OFF</b> (manual via /komen)';
+
   return [
     '🤖 <b>Shopee Affiliate Bot — Panduan & Perintah</b>',
     '',
     '<b>📥 Cara Tambah Produk ke Antrean:</b>',
     'Kirim <b>1 foto produk asli</b> atau <b>album 2–10 foto (Carousel)</b> dengan caption sesuai format (ketik /format untuk template siap copy):',
     '<pre>Nama: Earbuds Wireless ANC Pro\nHarga Asli: 299k\nHarga Promo: 149k\nCatatan: baterai awet 30 jam\nLink: https://s.shopee.co.id/xxxx</pre>',
-    '<i>(Boleh juga kirim teks format dulu lalu kirim foto produknya di pesan berikutnya. Jika tidak diskon, hapus baris Harga Promo.)</i>',
+    '<i>(Foto opsional: boleh kirim teks dulu lalu fotonya, atau langsung tap <b>📝 Lanjut Tanpa Gambar</b>. Jika tidak diskon, hapus baris Harga Promo.)</i>',
     '',
     '<b>🛠 Daftar Perintah:</b>',
-    '• /help — Tampilkan panduan ini',
-    '• /format — Template format pengiriman produk siap copy',
-    '• /trending — Riset produk viral 7 hari terakhir via YouTube ID & Google Trends (bisa <code>/trending niche</code>)',
-    '• /diskusi — Generate post organik sesuai tren (bisa <code>/diskusi topik</code>, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> untuk utas bersambung)',
-    '• /stok — Generate 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 skincare</code>)',
-    '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau kirim screenshot + caption <code>/balas</code>)',
-    '• /komen — Scan &amp; balas komentar masuk di postinganmu (juga dicek otomatis tiap 2–3 jam di luar jam tenang 23:00–07:00)',
-    '• /antrean — Lihat daftar antrean & hapus item',
-    '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
-    '• /postnow — Langsung post 1 item teratas sekarang juga',
-    '• /report — Tarik metrik Threads Insights & perbandingan A/B (default 7 hari, bisa <code>/report 14</code> atau <code>/report 30</code>)',
-    '• /test — Tes Supabase, AI, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
-    '• /cleanup — Bersihkan draft menggantung (>24 jam) & gambar post lama (>14 hari)',
-    '• /setting — Lihat & ubah pengaturan dinamis (jadwal, timezone, jitter, gaya, prompt, reply)',
+    '• /help — Tampilkan panduan &amp; daftar perintah ini',
+    '• /format — Salin template format pengiriman produk',
+    '• /trending — Riset produk viral 7 hari terakhir via YouTube ID &amp; Google Trends (bisa <code>/trending niche</code>)',
+    '• /diskusi — Buat post obrolan organik, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> (opsional tambah link &amp; foto polos di reply)',
+    '• /stok — Buat 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 rumah</code>)',
+    '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau screenshot + caption <code>/balas</code>)',
+    '• /komen — Scan &amp; balas komentar masuk di postinganmu (dengan konteks riwayat saling balas)',
+    '• /antrean — Kelola antrean &amp; item gagal (naikkan prioritas, post sekarang, retry, hapus)',
+    '• /report — Laporan performa (avg &amp; total) &amp; eksperimen A/B (default 7 hari, bisa <code>/report 14</code> atau <code>/report 30</code>)',
+    '• /test — Tes koneksi Supabase, AI, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
+    '• /cleanup — Bersihkan draft menggantung (&gt;24 jam) &amp; file Storage post lama (&gt;14 hari)',
+    '• /setting — Atur jadwal, timezone, jitter, auto-fill pagi, smart mix, gaya banner, link/foto, prompt AI, reply, &amp; monitor komentar',
     '',
     `⏰ <b>Jadwal Aktif (${escapeHtml(settings.timezone)}):</b>`,
-    `• Digest Pagi: <b>${escapeHtml(settings.digest_time)}</b>`,
+    `• Digest &amp; Auto-Fill Pagi: <b>${escapeHtml(settings.digest_time)}</b> (${settings.auto_fill_morning_slots !== false ? 'Auto-Fill ON' : 'Auto-Fill OFF'})`,
     `• Auto-Post: <b>${escapeHtml(settings.post_times.join(', '))}</b> (jitter ±${settings.schedule_jitter_minutes} mnt)`,
     `• Report Harian: <b>${escapeHtml(settings.report_time)}</b>`,
+    cmtScheduleLine,
   ].join('\n');
 }
 
@@ -566,7 +572,7 @@ export function formatQueueListMessage(
   }
 
   lines.push('');
-  lines.push('Tap <b>⬆️</b> untuk naikkan prioritas, <b>🚀 Post</b>, <b>🔁 Retry</b>, atau <code>/hapus &lt;id&gt;</code>.');
+  lines.push('Tap tombol di bawah untuk naikkan prioritas (<b>⬆️</b>), <b>🚀 Post</b>, <b>🔁 Retry</b>, atau <b>🗑 Hapus</b>.');
   return lines.join('\n');
 }
 

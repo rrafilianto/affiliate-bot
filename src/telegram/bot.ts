@@ -40,7 +40,7 @@ import {
 } from '../services/ai.service.js';
 import { prepareProductImage } from '../services/image.service.js';
 import { renderBannerPng } from '../services/banner.service.js';
-import { publishNextFromQueue, publishSpecificItem } from '../services/publish.service.js';
+import { publishSpecificItem } from '../services/publish.service.js';
 import { syncInsightsAndBuildReportHtml } from '../services/report.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import {
@@ -992,35 +992,6 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       link_preview_options: { is_disabled: true },
       reply_markup: buildQueueKeyboard(items, failedItems),
     });
-  });
-
-  // /hapus <id>
-  bot.command('hapus', async (ctx) => {
-    const rawId = ctx.match.trim();
-    const id = Number(rawId);
-    if (!Number.isInteger(id) || id <= 0) {
-      await ctx.reply('Format salah. Contoh: <code>/hapus 5</code>', { parse_mode: 'HTML' });
-      return;
-    }
-    const deleted = await deleteQueueItem(id);
-    if (!deleted) {
-      await ctx.reply(`Item #${id} tidak ditemukan.`);
-      return;
-    }
-    await deleteStorageFiles([
-      deleted.source_image_path,
-      deleted.banner_image_path,
-      ...(deleted.extra_image_paths ?? []),
-    ]);
-    await ctx.reply(`🗑 Item <b>#${id}</b> (${escapeHtml(deleted.product_name)}) berhasil dihapus.`, {
-      parse_mode: 'HTML',
-    });
-  });
-
-  // /postnow
-  bot.command('postnow', async (ctx) => {
-    await ctx.reply('🚀 Memproses posting 1 item teratas dari antrean…');
-    await publishNextFromQueue(bot, 'Manual /postnow');
   });
 
   // /test [ai|threads|trend]

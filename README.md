@@ -97,11 +97,12 @@ pm2 logs shopee-affiliate-bot
 - `/help` — Panduan cara input & semua perintah
 - `/format` — Template format pengiriman produk siap copy
 - `/trending [niche]` — Riset produk viral 7 hari terakhir (YouTube ID + Google Trends ID) dengan tombol pilih niche
-- `/diskusi [spill|cerita] [topik]` — Generate post teks diskusi organik sesuai tren (`spill` untuk pancing orang share rekomendasi/link, `cerita` untuk utas cerita bersambung 4 bagian berantai di reply)
-- `/antrean` — Lihat daftar antrean aktif (dengan tombol Post & Hapus langsung)
-- `/hapus <id>` — Hapus item dari antrean
-- `/postnow` — Posting 1 item teratas sekarang juga
-- `/report` — Tarik metrik Threads Insights & perbandingan A/B (7 hari)
-- `/test` — Tes koneksi Supabase, AI 9Router (Caption & Vision), dan akses + izin Threads API (bisa `/test ai` atau `/test threads`)
+- `/diskusi [spill|cerita] [topik]` — Buat post obrolan organik, `spill` (minta rekomendasi), atau `cerita` (utas 4 bagian) — opsional tambah link & foto polos di reply penutup
+- `/stok [1-6] [topik]` — Buat 3–6 draft organik sekaligus dari produk tren berbeda + tombol masukkan semua ke antrean
+- `/balas [teks]` — Asisten balas cepat post Threads orang lain (mendukung teks & screenshot)
+- `/komen` — Scan & balas komentar masuk di postinganmu dengan konteks riwayat saling balas
+- `/antrean` — Kelola antrean aktif & item gagal (tombol Prioritas `⬆️`, Post `🚀`, Retry `🔁`, & Hapus `🗑`)
+- `/report [1-90]` — Tarik metrik Threads Insights (avg & total), perbandingan A/B, & Top 3 Post Terbaik (default 7 hari, tombol 7/14/30 hari)
+- `/test [ai|threads|trend]` — Tes koneksi Supabase, AI (Caption & Vision), Threads API, YouTube & Google Trends
 - `/cleanup` — Bersihkan draft menggantung (>24 jam) & file Storage post lama (>14 hari) secara manual
-- `/setting` — Lihat & ubah pengaturan dinamis (timezone, jadwal, jitter, banner, link_mode, caption_style, topic_tag, warna, prompt, template reply)
+- `/setting` — Atur jadwal, timezone, jitter, auto-fill pagi, smart mix, gaya banner, posisi foto/link, warna, prompt AI, template reply, & monitor komentar
