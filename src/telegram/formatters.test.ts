@@ -330,6 +330,30 @@ describe('formatters & sanitization', () => {
     });
     expect(cmtHtml).toContain('Komentar Baru (#7)');
     expect(cmtHtml).toContain('🛍️ Produk');
+
+    const nestedCmtHtml = formatIncomingCommentHtml(
+      {
+        id: 8,
+        comment_id: 'th_cmt_8',
+        root_post_id: 'th_root_1',
+        queue_item_id: 42,
+        parent_comment_id: 'th_reply_owner',
+        author_username: 'budi',
+        comment_text: 'Tahan 5 jam kak!',
+        comment_permalink: null,
+        comment_timestamp: null,
+        ai_draft_reply: 'Wah lumayan awet banget ya!',
+        status: 'pending',
+        notified_at: null,
+        replied_at: null,
+        reply_post_id: null,
+        last_error: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      { author: 'Kita (Chackout Hemat)', isOwner: true, text: 'Baterainya tahan berapa jam kak?' },
+    );
+    expect(nestedCmtHtml).toContain('↩️ <i>Membalas Kita (Chackout Hemat): "Baterainya tahan berapa jam kak?"</i>');
     expect(cmtHtml).toContain('@pembeli_pintar');
     expect(cmtHtml).toContain('&lt;3');
     const cmtKb = JSON.stringify(

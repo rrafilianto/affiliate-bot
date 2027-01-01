@@ -23,6 +23,7 @@ import {
   deliverPendingCommentsToTelegram,
   formatCommentSyncErrorSummary,
   generateAndSaveCommentDraft,
+  resolveCommentConversationHistory,
   syncIncomingComments,
 } from '../services/comments.service.js';
 import {
@@ -1549,6 +1550,8 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           }
 
           const updated = await updateIncomingComment(comment.id, { ai_draft_reply: cleanReply });
+          const history = await resolveCommentConversationHistory(updated);
+          const parentTurn = history.length > 0 ? history[history.length - 1] : null;
           pendingInputs.delete(userId);
           await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
 
@@ -1556,7 +1559,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             .editMessageText(
               activeInput.previewChatId,
               activeInput.previewMessageId,
-              formatIncomingCommentHtml(updated),
+              formatIncomingCommentHtml(updated, parentTurn),
               {
                 parse_mode: 'HTML',
                 link_preview_options: { is_disabled: true },
@@ -2235,11 +2238,14 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
         if (cmtAction === 'regen') {
           await ctx.answerCallbackQuery({ text: '🔄 Merangkai draf balasan baru…' });
+          const history = await resolveCommentConversationHistory(comment);
+          const parentTurn = history.length > 0 ? history[history.length - 1] : null;
           const updated = await generateAndSaveCommentDraft(
             comment,
             comment.ai_draft_reply ? [comment.ai_draft_reply] : undefined,
+            history,
           );
-          await ctx.editMessageText(formatIncomingCommentHtml(updated), {
+          await ctx.editMessageText(formatIncomingCommentHtml(updated, parentTurn), {
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },
             reply_markup: buildIncomingCommentKeyboard(updated),

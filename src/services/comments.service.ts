@@ -5,6 +5,7 @@ import { getRecentThreadsLogs } from '../db/logs.repo.js';
 import {
   countPendingUnnotifiedComments,
   insertNewIncomingComments,
+  listCommentsByRootPostId,
   listPendingComments,
   listPendingUnnotifiedComments,
   markCommentsRepliedExternally,
@@ -18,6 +19,7 @@ import {
 import {
   generateIncomingCommentReplyDraft,
   resolveCommentPostKind,
+  type CommentHistoryTurn,
 } from './ai.service.js';
 import {
   buildIncomingCommentKeyboard,
@@ -206,15 +208,173 @@ export async function syncIncomingComments(
   };
 }
 
+export interface BuiltConversationChain {
+  history: CommentHistoryTurn[];
+  missingParentDetected: boolean;
+}
+
+const MAX_CHAIN_DEPTH = 50;
+
+/**
+ * Reconstructs the full chronological reply chain leading up to `targetComment`
+ * by walking `parent_comment_id` upward to the root post, combining saved Supabase comments/replies
+ * and (when needed) live Threads conversation replies (e.g. manual replies posted from mobile app).
+ */
+export function buildCommentConversationChain(
+  targetComment: Pick<IncomingComment, 'comment_id' | 'root_post_id' | 'parent_comment_id'>,
+  dbSiblings: IncomingComment[],
+  liveReplies?: ThreadsConversationReply[],
+  ownerUsername?: string | null,
+  storyPartTexts?: string[],
+): BuiltConversationChain {
+  if (!targetComment.parent_comment_id || targetComment.parent_comment_id === targetComment.root_post_id) {
+    return { history: [], missingParentDetected: false };
+  }
+
+  const normalizedOwner = ownerUsername?.trim().toLowerCase() || '';
+  const storyPartSet = new Set(
+    (storyPartTexts ?? []).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean),
+  );
+
+  interface ChainNode {
+    id: string;
+    parentId: string | null;
+    author: string;
+    isOwner: boolean;
+    text: string;
+  }
+
+  const nodeMap = new Map<string, ChainNode>();
+
+  // 1. Seed from live Threads conversation replies if available (includes manual mobile replies)
+  if (liveReplies) {
+    for (const r of liveReplies) {
+      const text = (r.text ?? '').trim();
+      if (!r.id || !text) continue;
+      const authorRaw = (r.username ?? '').trim();
+      const isOwner = Boolean(normalizedOwner && authorRaw.toLowerCase() === normalizedOwner);
+      nodeMap.set(r.id, {
+        id: r.id,
+        parentId: r.replied_to?.id ?? null,
+        author: isOwner ? 'Kita (Chackout Hemat)' : `@${authorRaw || 'netizen'}`,
+        isOwner,
+        text,
+      });
+    }
+  }
+
+  // 2. Populate/overlay from saved Supabase incoming_comments + bot-sent owner replies
+  for (const c of dbSiblings) {
+    if (!nodeMap.has(c.comment_id)) {
+      nodeMap.set(c.comment_id, {
+        id: c.comment_id,
+        parentId: c.parent_comment_id,
+        author: `@${c.author_username || 'netizen'}`,
+        isOwner: false,
+        text: c.comment_text,
+      });
+    }
+    if (c.reply_post_id && c.ai_draft_reply && !nodeMap.has(c.reply_post_id)) {
+      nodeMap.set(c.reply_post_id, {
+        id: c.reply_post_id,
+        parentId: c.comment_id,
+        author: 'Kita (Chackout Hemat)',
+        isOwner: true,
+        text: c.ai_draft_reply,
+      });
+    }
+  }
+
+  const reversed: CommentHistoryTurn[] = [];
+  const visited = new Set<string>([targetComment.comment_id]);
+  let cursor: string | null = targetComment.parent_comment_id;
+  let missingParentDetected = false;
+
+  for (let depth = 0; depth < MAX_CHAIN_DEPTH && cursor; depth++) {
+    if (cursor === targetComment.root_post_id) break;
+    if (visited.has(cursor)) break;
+    visited.add(cursor);
+
+    const node = nodeMap.get(cursor);
+    if (!node) {
+      missingParentDetected = true;
+      break;
+    }
+
+    // Skip duplicating our own Utas Cerita Parts 2..N since those are already sent as full story text
+    const normalizedNodeText = node.text.replace(/\s+/g, ' ').trim();
+    const isDuplicateStoryPart = node.isOwner && storyPartSet.has(normalizedNodeText);
+    if (!isDuplicateStoryPart) {
+      reversed.push({
+        author: node.author,
+        isOwner: node.isOwner,
+        text: node.text,
+      });
+    }
+
+    cursor = node.parentId;
+  }
+
+  return {
+    history: reversed.reverse(),
+    missingParentDetected,
+  };
+}
+
+/**
+ * Resolves the full conversation chain before `comment`, falling back to a live Threads
+ * `/conversation` call only if an intermediate parent (like a manual mobile reply) isn't in DB.
+ */
+export async function resolveCommentConversationHistory(
+  comment: IncomingComment,
+): Promise<CommentHistoryTurn[]> {
+  if (!comment.parent_comment_id || comment.parent_comment_id === comment.root_post_id) {
+    return [];
+  }
+
+  const storyParts = comment.queue_items?.thread_replies ?? [];
+  const dbSiblings = await listCommentsByRootPostId(comment.root_post_id).catch(() => []);
+  const firstPass = buildCommentConversationChain(
+    comment,
+    dbSiblings,
+    undefined,
+    null,
+    storyParts,
+  );
+
+  if (!firstPass.missingParentDetected) {
+    return firstPass.history;
+  }
+
+  // Fallback to live Threads conversation to capture manual mobile replies or earlier turns
+  try {
+    const conv = await fetchThreadsConversation(comment.root_post_id);
+    const fullPass = buildCommentConversationChain(
+      comment,
+      dbSiblings,
+      conv.replies,
+      conv.ownerUsername,
+      storyParts,
+    );
+    return fullPass.history;
+  } catch (err) {
+    console.warn(`[comments:history] Fallback live conversation gagal untuk #${comment.id}:`, err);
+    return firstPass.history;
+  }
+}
+
 export async function generateAndSaveCommentDraft(
   comment: IncomingComment,
   avoidPrevious?: string[],
+  preloadedHistory?: CommentHistoryTurn[],
 ): Promise<IncomingComment> {
   const qi = comment.queue_items;
   const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
   const postKind = resolveCommentPostKind(qi?.post_type, qi?.caption_style);
   const postCaption = qi?.caption_threads ?? '';
   const shopeeUrl = qi?.shopee_url || null;
+  const conversationHistory =
+    preloadedHistory ?? (await resolveCommentConversationHistory(comment));
 
   const draftText = await generateIncomingCommentReplyDraft({
     postTitle,
@@ -225,6 +385,7 @@ export async function generateAndSaveCommentDraft(
     promoPrice: qi?.promo_price ?? null,
     discountPercent: qi?.discount_percent ?? null,
     shopeeUrl,
+    conversationHistory,
     commenterUsername: comment.author_username,
     commentText: comment.comment_text,
     avoidPrevious,
@@ -263,11 +424,13 @@ export async function deliverPendingCommentsToTelegram(
   let sentCount = 0;
   for (const rawComment of batch) {
     try {
+      const history = await resolveCommentConversationHistory(rawComment);
+      const parentTurn = history.length > 0 ? history[history.length - 1] : null;
       const prepared = rawComment.ai_draft_reply
         ? rawComment
-        : await generateAndSaveCommentDraft(rawComment);
+        : await generateAndSaveCommentDraft(rawComment, undefined, history);
 
-      await bot.api.sendMessage(chatId, formatIncomingCommentHtml(prepared), {
+      await bot.api.sendMessage(chatId, formatIncomingCommentHtml(prepared, parentTurn), {
         parse_mode: 'HTML',
         link_preview_options: { is_disabled: true },
         reply_markup: buildIncomingCommentKeyboard(prepared),

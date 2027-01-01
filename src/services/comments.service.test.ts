@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildCommentConversationChain,
   filterNewExternalReplies,
   isWithinQuietHours,
   syncIncomingComments,
@@ -9,7 +10,7 @@ import {
   buildIncomingCommentReplyPrompts,
   resolveCommentPostKind,
 } from './ai.service.js';
-import type { BotSettings, PostLog } from '../types/index.js';
+import type { BotSettings, IncomingComment, PostLog } from '../types/index.js';
 
 function makeSettings(overrides?: Partial<BotSettings>): BotSettings {
   return {
@@ -159,5 +160,135 @@ describe('comments.service', () => {
     expect(story.userPrompt).toContain('[1/4] Bagian 1 hook');
     expect(story.userPrompt).toContain('[3/4] Bagian 3 pelajaran penting');
     expect(story.userPrompt).toContain('[4/4] Bagian 4 penutup');
+  });
+
+  it('reconstructs full multi-turn comment conversation chain (DB + live mobile fallback) in chronological order', () => {
+    const mkCmt = (overrides: Partial<IncomingComment>): IncomingComment => ({
+      id: 1,
+      comment_id: 'c1',
+      root_post_id: 'root_1',
+      queue_item_id: 10,
+      parent_comment_id: 'root_1',
+      author_username: 'budi',
+      comment_text: 'test',
+      comment_permalink: null,
+      comment_timestamp: null,
+      ai_draft_reply: null,
+      status: 'replied',
+      notified_at: null,
+      replied_at: null,
+      reply_post_id: null,
+      last_error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      ...overrides,
+    });
+
+    // 8-turn back-and-forth chain stored in DB (verifies > 6 turns are ALL kept!)
+    const dbSiblings: IncomingComment[] = [
+      mkCmt({
+        id: 1,
+        comment_id: 'c1',
+        parent_comment_id: 'root_1',
+        author_username: 'budi',
+        comment_text: 'Coba kipas merk X kak!',
+        reply_post_id: 'r1',
+        ai_draft_reply: 'Wah makasih! Baterainya awet berapa jam?',
+      }),
+      mkCmt({
+        id: 2,
+        comment_id: 'c2',
+        parent_comment_id: 'r1',
+        author_username: 'budi',
+        comment_text: 'Sekitar 5 jam di speed 2 kak.',
+        reply_post_id: 'r2',
+        ai_draft_reply: 'Lumayan awet ya! Sudah Type-C?',
+      }),
+      mkCmt({
+        id: 3,
+        comment_id: 'c3',
+        parent_comment_id: 'r2',
+        author_username: 'budi',
+        comment_text: 'Iya sudah Type-C kak.',
+        reply_post_id: 'r3',
+        ai_draft_reply: 'Keren, ada warna apa aja?',
+      }),
+      mkCmt({
+        id: 4,
+        comment_id: 'c4',
+        parent_comment_id: 'r3',
+        author_username: 'ani',
+        comment_text: 'Aku juga pakai yang warna putih, cakep banget!',
+        reply_post_id: 'r4',
+        ai_draft_reply: 'Wah putihnya gak gampang kotor kak?',
+      }),
+    ];
+
+    const target = mkCmt({
+      id: 5,
+      comment_id: 'c5',
+      parent_comment_id: 'r4',
+      author_username: 'ani',
+      comment_text: 'Gampang dilap kok bahannya doff.',
+      status: 'pending',
+    });
+
+    const chain = buildCommentConversationChain(target, dbSiblings);
+    expect(chain.missingParentDetected).toBe(false);
+    expect(chain.history).toHaveLength(8);
+    expect(chain.history[0]).toEqual({
+      author: '@budi',
+      isOwner: false,
+      text: 'Coba kipas merk X kak!',
+    });
+    expect(chain.history[7]).toEqual({
+      author: 'Kita (Chackout Hemat)',
+      isOwner: true,
+      text: 'Wah putihnya gak gampang kotor kak?',
+    });
+
+    // Verify AI prompt includes the full chain & anti-repetition rule
+    const prompts = buildIncomingCommentReplyPrompts({
+      postTitle: 'Spill: Kipas Portable',
+      postKind: 'spill',
+      postCaption: 'Ada rekomendasi kipas portable?',
+      conversationHistory: chain.history,
+      commenterUsername: 'ani',
+      commentText: target.comment_text,
+    });
+    expect(prompts.systemPrompt).toContain('riwayat saling balas sebelumnya');
+    expect(prompts.userPrompt).toContain('1. @budi: "Coba kipas merk X kak!"');
+    expect(prompts.userPrompt).toContain('8. Kita (Chackout Hemat): "Wah putihnya gak gampang kotor kak?"');
+
+    // Verify missing parent (e.g. manual mobile app reply) triggers missingParentDetected and stitches cleanly with liveReplies
+    const targetAfterManual = mkCmt({
+      id: 6,
+      comment_id: 'c6',
+      parent_comment_id: 'manual_owner_reply_id',
+      author_username: 'budi',
+      comment_text: 'Beli di toko resminya kak!',
+      status: 'pending',
+    });
+    const dbOnly = buildCommentConversationChain(targetAfterManual, [dbSiblings[0]]);
+    expect(dbOnly.missingParentDetected).toBe(true);
+
+    const stitched = buildCommentConversationChain(
+      targetAfterManual,
+      [dbSiblings[0]],
+      [
+        {
+          id: 'manual_owner_reply_id',
+          username: 'ChackoutHemat',
+          text: 'Dulu belinya di toko mana kak?',
+          replied_to: { id: 'c1' },
+        },
+      ],
+      'chackouthemat',
+    );
+    expect(stitched.missingParentDetected).toBe(false);
+    expect(stitched.history.map((h) => h.text)).toEqual([
+      'Coba kipas merk X kak!',
+      'Dulu belinya di toko mana kak?',
+    ]);
   });
 });

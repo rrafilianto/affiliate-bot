@@ -1,7 +1,7 @@
 import { InlineKeyboard } from 'grammy';
 import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, IncomingComment, LinkMode, QueueItem } from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
-import type { ReplyAssistResult } from '../services/ai.service.js';
+import type { CommentHistoryTurn, ReplyAssistResult } from '../services/ai.service.js';
 import type { AutoFillResult } from '../services/autofill.service.js';
 import { formatRupiah } from './parsers.js';
 
@@ -376,7 +376,10 @@ export function buildReplyAssistKeyboard(sessionKey: string): InlineKeyboard {
     .text('❌ Tutup', 'ui:close');
 }
 
-export function formatIncomingCommentHtml(comment: IncomingComment): string {
+export function formatIncomingCommentHtml(
+  comment: IncomingComment,
+  parentTurn?: CommentHistoryTurn | null,
+): string {
   const qi = comment.queue_items;
   const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
   const kindBadge =
@@ -393,15 +396,26 @@ export function formatIncomingCommentHtml(comment: IncomingComment): string {
     : '';
   const draft = (comment.ai_draft_reply ?? '').trim() || '(Belum ada draf balasan)';
 
-  return [
+  const lines = [
     `💬 <b>Komentar Baru (#${comment.id})</b>${postLink}`,
     `📌 Post [${kindBadge}]: <b>${escapeHtml(postTitle.slice(0, 55))}</b>`,
+  ];
+
+  if (parentTurn && parentTurn.text.trim()) {
+    const cleanParent = parentTurn.text.replace(/\s+/g, ' ').trim();
+    const snippet = cleanParent.length > 90 ? `${cleanParent.slice(0, 89)}…` : cleanParent;
+    lines.push(`↩️ <i>Membalas ${escapeHtml(parentTurn.author)}: "${escapeHtml(snippet)}"</i>`);
+  }
+
+  lines.push(
     `👤 <b>${authorLabel}:</b>`,
     `<blockquote>${escapeHtml(comment.comment_text.slice(0, 500))}</blockquote>`,
     '',
     '🤖 <b>Draf Balasan AI:</b>',
     `<pre>${escapeHtml(draft.slice(0, 495))}</pre>`,
-  ].join('\n');
+  );
+
+  return lines.join('\n');
 }
 
 export function buildIncomingCommentKeyboard(comment: IncomingComment): InlineKeyboard {

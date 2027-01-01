@@ -134,6 +134,21 @@ export async function getIncomingCommentById(id: number): Promise<IncomingCommen
   return (data as IncomingComment) ?? null;
 }
 
+export async function listCommentsByRootPostId(rootPostId: string): Promise<IncomingComment[]> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('incoming_comments')
+    .select('*')
+    .eq('root_post_id', rootPostId)
+    .order('id', { ascending: true })
+    .limit(200);
+
+  if (error) {
+    throw new Error(`Gagal mengambil riwayat komentar post ${rootPostId}: ${error.message}`);
+  }
+  return (data ?? []) as IncomingComment[];
+}
+
 export async function updateIncomingComment(
   id: number,
   patch: Partial<

@@ -758,6 +758,12 @@ export function resolveCommentPostKind(
   return 'obrolan';
 }
 
+export interface CommentHistoryTurn {
+  author: string;
+  isOwner: boolean;
+  text: string;
+}
+
 export interface GenerateIncomingCommentReplyInput {
   postTitle: string;
   postKind: CommentPostKind;
@@ -767,6 +773,7 @@ export interface GenerateIncomingCommentReplyInput {
   promoPrice?: number | null;
   discountPercent?: number | null;
   shopeeUrl?: string | null;
+  conversationHistory?: CommentHistoryTurn[];
   commenterUsername: string;
   commentText: string;
   avoidPrevious?: string[];
@@ -803,12 +810,18 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
     ? '- Komentator menanyakan link/produk/harga: jawab ramah & informatif lalu arahkan secara halus ke link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "cek langsung di sini ya 👇").'
     : '- JANGAN jualan & JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).';
 
+  const hasHistory = Boolean(input.conversationHistory && input.conversationHistory.length > 0);
   const systemPrompt = [
     'Kamu adalah pemilik akun Threads "Chackout Hemat" yang ramah, santai, dan hangat saat membalas komentar netizen di postinganmu sendiri.',
     roleGuidanceMap[input.postKind],
     'Aturan wajib:',
     '- Tulis HANYA 1 balasan singkat (1-2 kalimat, maks 220 karakter) berbahasa Indonesia kasual yang sangat natural seperti teman ngobrol.',
     '- Jangan pakai hashtag (#), jangan pakai sapaan kaku robotik, maks 1 emoji natural.',
+    ...(hasHistory
+      ? [
+          '- Perhatikan seluruh riwayat saling balas sebelumnya di cabang komentar ini agar balasanmu 100% nyambung (JANGAN mengulang pertanyaan yang sudah dijawab atau mengulang hal yang sudah kita katakan sebelumnya).',
+        ]
+      : []),
     linkInstruction,
     '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
   ].join('\n');
@@ -847,9 +860,31 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
     userLines.push(`Isi post kita: ${input.postCaption.slice(0, 450)}`);
   }
 
+  // Include the full conversation history of this comment branch (with a generous 4500-char safety budget)
+  const historyTurns = (input.conversationHistory ?? []).filter((t) => t.text.trim().length > 0);
+  if (historyTurns.length > 0) {
+    const formattedTurns: string[] = [];
+    let charBudget = 4500;
+    // Walk backwards from most recent turn so if a super-long branch exceeds 4500 chars we always keep the latest turns
+    for (let i = historyTurns.length - 1; i >= 0; i--) {
+      const t = historyTurns[i];
+      const line = `${i + 1}. ${t.author}: "${t.text.replace(/\s+/g, ' ').trim().slice(0, 300)}"`;
+      if (charBudget - line.length < 0 && formattedTurns.length > 0) break;
+      formattedTurns.unshift(line);
+      charBudget -= line.length + 1;
+    }
+    userLines.push(
+      '',
+      '=== Riwayat percakapan sebelumnya di cabang komentar ini (berurutan dari awal) ===',
+      ...formattedTurns,
+    );
+  }
+
   userLines.push(
     '',
-    `Komentar dari @${input.commenterUsername || 'netizen'}:`,
+    hasHistory
+      ? `Komentar terbaru yang perlu dibalas dari @${input.commenterUsername || 'netizen'}:`
+      : `Komentar dari @${input.commenterUsername || 'netizen'}:`,
     `"${input.commentText.slice(0, 500)}"`,
   );
 
