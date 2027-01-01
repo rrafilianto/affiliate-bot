@@ -485,7 +485,7 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /hapus <code>&lt;id&gt;</code> — Hapus 1 item dari antrean (contoh: <code>/hapus 5</code>)',
     '• /postnow — Langsung post 1 item teratas sekarang juga',
     '• /report — Tarik metrik Threads Insights & perbandingan A/B (default 7 hari, bisa <code>/report 14</code> atau <code>/report 30</code>)',
-    '• /test — Tes Supabase, AI 9Router, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
+    '• /test — Tes Supabase, AI, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
     '• /cleanup — Bersihkan draft menggantung (>24 jam) & gambar post lama (>14 hari)',
     '• /setting — Lihat & ubah pengaturan dinamis (jadwal, timezone, jitter, gaya, prompt, reply)',
     '',

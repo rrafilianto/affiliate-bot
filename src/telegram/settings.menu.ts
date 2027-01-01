@@ -225,7 +225,7 @@ export function renderSettingsMenu(
       ? truncate(settings.caption_prompts.diskusi_cerita, 100)
       : '(default bawaan)';
     const html = [
-      '🧠 <b>Prompt Copywriting AI (9Router)</b>',
+      '🧠 <b>Prompt Copywriting AI</b>',
       '',
       `• <b>santai:</b>\n<i>${escapeHtml(truncate(settings.caption_prompts.santai, 100))}</i>`,
       '',

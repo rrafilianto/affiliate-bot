@@ -37,7 +37,7 @@ async function main(): Promise<void> {
       { command: 'antrean', description: 'Lihat daftar antrean aktif & item gagal' },
       { command: 'postnow', description: 'Posting 1 item teratas sekarang' },
       { command: 'report', description: 'Laporan performa & perbandingan A/B' },
-      { command: 'test', description: 'Tes AI 9Router & akses Threads API' },
+      { command: 'test', description: 'Tes koneksi AI, Threads & tren' },
       { command: 'cleanup', description: 'Bersihkan draft & file Storage lama' },
       { command: 'setting', description: 'Lihat & ubah pengaturan dinamis' },
       { command: 'hapus', description: 'Hapus item antrean (/hapus <id>)' },

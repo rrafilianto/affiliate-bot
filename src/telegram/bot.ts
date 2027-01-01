@@ -215,7 +215,7 @@ async function runReplyAssist(
     chatId,
     isImage
       ? '👁️ Sedang membaca screenshot post Threads &amp; merangkai 3 opsi balasan…'
-      : '💬 Sedang merangkai 3 opsi balasan natural via 9Router…',
+      : '💬 Sedang merangkai 3 opsi balasan natural via AI…',
     { parse_mode: 'HTML' },
   );
 
@@ -387,7 +387,7 @@ async function runBatchStockGeneration(
   if (createdDrafts.length === 0) {
     await bot.api.sendMessage(
       chatId,
-      '❌ Gagal membuat batch stok konten. Cek koneksi AI 9Router dengan /test ai.',
+      '❌ Gagal membuat batch stok konten. Cek koneksi AI dengan /test ai.',
     );
     return;
   }
@@ -542,8 +542,8 @@ async function processProductSubmission(
   const statusMsg = await bot.api.sendMessage(
     chatId,
     isCarousel
-      ? `⏳ Sedang memproses Carousel (${cappedFileIds.length} foto), membuat caption (9Router), & merender banner Slide 1…`
-      : '⏳ Sedang membuat caption (9Router) dan merender banner dari foto asli…',
+      ? `⏳ Sedang memproses Carousel (${cappedFileIds.length} foto), membuat caption AI, & merender banner Slide 1…`
+      : '⏳ Sedang membuat caption AI dan merender banner dari foto asli…',
   );
 
   try {
@@ -1043,12 +1043,12 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
 
     const wait = await ctx.reply(
       scope === 'ai'
-        ? '🧠 Sedang mengetes AI 9Router (Caption & Vision)…'
+        ? '🧠 Sedang mengetes AI (Caption & Vision)…'
         : scope === 'threads'
           ? '🧵 Sedang mengetes koneksi & izin Threads API…'
           : scope === 'trend'
             ? '🔥 Sedang mengetes YouTube Data API v3 & Google Trends ID…'
-            : '🩺 Sedang mengetes Supabase, AI 9Router, Threads API, YouTube & Google Trends…',
+            : '🩺 Sedang mengetes Supabase, AI, Threads API, YouTube & Google Trends…',
     );
 
     try {
@@ -1792,7 +1792,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
                 .editMessageText(
                   ctx.chat.id,
                   activeInput.promptMessageId,
-                  '⏳ Sedang merangkai reply soft-sell halus via 9Router…',
+                  '⏳ Sedang merangkai reply link halus via AI…',
                 )
                 .catch(() => {});
 
@@ -2067,7 +2067,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         pendingSubmissions.delete(userId);
         await ctx.answerCallbackQuery({ text: '📝 Membuat draft produk Teks Only…' });
         await ctx
-          .editMessageText('⏳ Sedang membuat caption (9Router) untuk produk tanpa gambar…')
+          .editMessageText('⏳ Sedang membuat caption AI untuk produk tanpa gambar…')
           .catch(() => {});
 
         try {
@@ -3245,7 +3245,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
       }
 
       if (action === 'regen' || action === 'capstyle') {
-        await ctx.answerCallbackQuery({ text: '🔄 Memperbarui caption via 9Router…' });
+        await ctx.answerCallbackQuery({ text: '🔄 Memperbarui caption via AI…' });
         const settings = await getSettings();
         const nextCapStyle: CaptionStyle =
           action === 'capstyle' ? nextCaptionStyle(item.caption_style) : item.caption_style;

@@ -63,7 +63,7 @@ export async function runDiagnostics(scope: DiagnosticScope = 'all'): Promise<Di
 export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
   const titleMap: Record<DiagnosticScope, string> = {
     all: '🩺 <b>Hasil Test Koneksi Bot</b>',
-    ai: '🧠 <b>Hasil Test AI 9Router</b>',
+    ai: '🧠 <b>Hasil Test AI</b>',
     threads: '🧵 <b>Hasil Test Akses Threads API</b>',
     trend: '🔥 <b>Hasil Test YouTube &amp; Google Trends</b>',
   };
@@ -84,7 +84,7 @@ export function formatDiagnosticsHtml(res: DiagnosticsResult): string {
 
   if (res.ai) {
     lines.push('');
-    lines.push(`<b>🧠 AI 9Router</b> (<code>${escapeHtml(res.ai.baseUrl)}</code>):`);
+    lines.push(`<b>🧠 AI</b> (<code>${escapeHtml(res.ai.baseUrl)}</code>):`);
     if (res.ai.caption.ok) {
       lines.push(
         `• ✅ Caption (<code>${escapeHtml(res.ai.caption.model)}</code>): OK (${res.ai.caption.latencyMs}ms) → "${escapeHtml(res.ai.caption.reply ?? 'OK')}"`,

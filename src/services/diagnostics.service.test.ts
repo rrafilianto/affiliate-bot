@@ -49,6 +49,7 @@ describe('diagnostics.service', () => {
     expect(html).toContain('YouTube Data API v3: OK (190ms)');
     expect(html).toContain('Google Trends ID: OK (140ms, 10 tren)');
     expect(html).toContain('Oranye');
+    expect(html).not.toContain('9Router');
   });
 
   it('escapes HTML characters in error responses safely', () => {
