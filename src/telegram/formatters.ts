@@ -655,15 +655,19 @@ function formatGroupBlock(title: string, groups: GroupStats[]): string {
   if (groups.length === 0) return '';
   const rows = groups.map(
     (g) =>
-      `• <b>${escapeHtml(g.label)}</b> (${g.posts} post): avg <b>${g.avgViews}</b> views | ${g.avgLikes} likes | ${g.avgReplies} replies`,
+      `• <b>${escapeHtml(g.label)}</b> (${g.posts} post)\n` +
+      `   avg: <b>${g.avgViews}</b> views · ${g.avgLikes} likes · ${g.avgReplies} replies\n` +
+      `   total: <b>${g.totalViews}</b> views · ${g.totalLikes} likes · ${g.totalReplies} replies`,
   );
   return `<b>${title}:</b>\n${rows.join('\n')}`;
 }
 
 export function formatPerformanceReport(data: PerformanceReportData): string {
+  const repostSummary = data.totalReposts > 0 ? ` | ${data.totalReposts} reposts` : '';
   const sections: string[] = [
     `📊 <b>Laporan Performa & Eksperimen (${data.days} Hari Terakhir)</b>`,
     `✅ Berhasil: <b>${data.totalSuccess}</b> | ❌ Gagal: <b>${data.totalFailed}</b> | 🔄 Insights tersinkron: <b>${data.syncedCount}</b>`,
+    `📈 Total Keseluruhan: <b>${data.totalViews}</b> views | <b>${data.totalLikes}</b> likes | <b>${data.totalReplies}</b> replies${repostSummary}`,
   ];
 
   const blocks = [

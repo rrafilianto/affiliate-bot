@@ -18,6 +18,9 @@ export interface GroupStats {
   avgViews: number;
   avgLikes: number;
   avgReplies: number;
+  totalViews: number;
+  totalLikes: number;
+  totalReplies: number;
 }
 
 export interface TopPostStat {
@@ -36,6 +39,10 @@ export interface PerformanceReportData {
   totalSuccess: number;
   totalFailed: number;
   syncedCount: number;
+  totalViews: number;
+  totalLikes: number;
+  totalReplies: number;
+  totalReposts: number;
   syncErrors: string[];
   byPostType: GroupStats[];
   byDiscussionMode: GroupStats[];
@@ -72,6 +79,9 @@ function aggregateBy<K extends string>(
       avgViews: Math.round(stat.views / stat.count),
       avgLikes: Math.round((stat.likes / stat.count) * 10) / 10,
       avgReplies: Math.round((stat.replies / stat.count) * 10) / 10,
+      totalViews: stat.views,
+      totalLikes: stat.likes,
+      totalReplies: stat.replies,
     }))
     .sort((a, b) => b.avgViews - a.avgViews);
 }
@@ -141,11 +151,20 @@ export function buildPerformanceReportData(
       reposts: l.metrics?.reposts ?? 0,
     }));
 
+  const totalViews = abSourceLogs.reduce((sum, l) => sum + (l.metrics?.views ?? 0), 0);
+  const totalLikes = abSourceLogs.reduce((sum, l) => sum + (l.metrics?.likes ?? 0), 0);
+  const totalReplies = abSourceLogs.reduce((sum, l) => sum + (l.metrics?.replies ?? 0), 0);
+  const totalReposts = abSourceLogs.reduce((sum, l) => sum + (l.metrics?.reposts ?? 0), 0);
+
   return {
     days: options.days,
     totalSuccess: successLogs.length,
     totalFailed: failedLogs.length,
     syncedCount: options.syncedCount,
+    totalViews,
+    totalLikes,
+    totalReplies,
+    totalReposts,
     syncErrors: options.syncErrors.slice(0, 3),
     byPostType: aggregateBy(
       abSourceLogs,

@@ -97,9 +97,15 @@ describe('report.service analytics', () => {
     expect(data.topPosts.map((p) => p.queueItemId)).toEqual([101, 102, 104]);
 
     const html = formatPerformanceReport(data);
+    expect(html).toContain('Total Keseluruhan:');
+    expect(html).toContain('avg: <b>');
+    expect(html).toContain('total: <b>');
     expect(html).toContain('🎭 Mode Diskusi');
     expect(html).toContain('🏆 Top 3 Post Terbaik');
     expect(html).toContain('Cerita: Beli Kipas 30rb vs 150rb');
     expect(html).toContain('7 reposts');
+    expect(data.totalViews).toBe(2900);
+    expect(data.totalLikes).toBe(95);
+    expect(data.totalReplies).toBe(63);
   });
 });
