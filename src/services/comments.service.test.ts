@@ -9,6 +9,8 @@ import {
 import {
   buildIncomingCommentReplyPrompts,
   containsExternalUrl,
+  humanizeIndonesianThreadsReply,
+  humanizeIndonesianThreadsText,
   isLikelyAskingForLink,
   parseIncomingCommentDraftResponse,
   resolveCommentPostKind,
@@ -372,5 +374,58 @@ describe('comments.service', () => {
       reply: 'Wah seru banget kak ceritanya',
       includeLink: false,
     });
+  });
+
+  it('humanizes Threads replies to casual Indonesian, strips @usernames, and preserves URLs untouched', () => {
+    // 1. Strips robotic greeting + @username & converts all approved formal words
+    const stiff1 =
+      'Halo @puputsaputri8901, terima kasih sudah berbagi rekomendasi yang tidak biasa! Kalau saya memang memakai produk seperti ini karena benar-benar membuat dapur rapi.';
+    expect(humanizeIndonesianThreadsReply(stiff1, 'puputsaputri8901')).toBe(
+      'makasih udah berbagi rekomendasi yg gak biasa! Kalo aku emang pake produk kayak ini karna beneran bikin dapur rapi.',
+    );
+
+    // 2. Replaces mid-sentence @username with "kak" without duplicating "kak kak", and handles remaining words
+    const stiff2 =
+      'Wah kak @budi_99 bagaimana menurut Anda? Sebenarnya saya sedikit ragu membeli tetapi setelah melihat ulasannya mengapa tidak dicoba saja, namun tetap hemat.';
+    expect(humanizeIndonesianThreadsReply(stiff2, 'budi_99')).toBe(
+      'Wah kak gimana menurut kak? Sebenernya aku dikit ragu beli tapi setelah liat ulasannya kenapa gak dicoba aja, tapi tetap hemat.',
+    );
+
+    // 3. Strips bare username handle without "@" when it looks like a handle
+    expect(humanizeIndonesianThreadsReply('Makasih puputsaputri8901 sudah komen!', 'puputsaputri8901')).toBe(
+      'Makasih kak udah komen!',
+    );
+
+    // 4. Preserves URLs byte-for-byte even when URL path contains words like "Sudah", "Yang", "Tidak"
+    const withUrl =
+      'Ini link yang sudah saya pakai ya kak 👇\n\nhttps://s.shopee.co.id/YangSudahTidakKalau';
+    expect(humanizeIndonesianThreadsReply(withUrl)).toBe(
+      'Ini link yg udah aku pake ya kak 👇\n\nhttps://s.shopee.co.id/YangSudahTidakKalau',
+    );
+
+    // 5. Does not mangle substrings inside unrelated words (sayang, tanda, beranda, kesudahan)
+    expect(humanizeIndonesianThreadsReply('Sayang banget tanda di beranda udah ilang')).toBe(
+      'Sayang banget tanda di beranda udah ilang',
+    );
+
+    // 6. Single-turn comment prompt omits commenter @username and enforces anti-bot casual rules
+    const singlePrompt = buildIncomingCommentReplyPrompts({
+      postTitle: 'Diskusi: Dapur Hemat',
+      postKind: 'obrolan',
+      postCaption: 'Alat dapur andalan kalian apa?',
+      commenterUsername: 'puputsaputri8901',
+      commentText: 'Air fryer kak!',
+    });
+    expect(singlePrompt.userPrompt).not.toContain('puputsaputri8901');
+    expect(singlePrompt.systemPrompt).toContain('DILARANG keras menyebut atau menulis @username');
+    expect(singlePrompt.systemPrompt).toContain('"udah"');
+    expect(singlePrompt.systemPrompt).toContain('"yg"');
+
+    // 7. Post mode (Produk/Diskusi/Cerita/Soft-Sell) maps "Anda" -> "kamu", strips robotic broadcast intros, keeps URLs
+    const stiffPost =
+      'Halo sobat hemat! Kalau Anda sudah lama mencari alat dapur yang benar-benar awet, saya memakai ini karena tidak cepat rusak.\n\nLink di sini: https://s.shopee.co.id/SudahYangTidak';
+    expect(humanizeIndonesianThreadsText(stiffPost)).toBe(
+      'Kalo kamu udah lama mencari alat dapur yg beneran awet, aku pake ini karna gak cepat rusak.\n\nLink di sini: https://s.shopee.co.id/SudahYangTidak',
+    );
   });
 });

@@ -224,6 +224,166 @@ export function sanitizeThreadsTopicTag(raw: string | null | undefined): string 
   return cleaned || null;
 }
 
+const CASUAL_THREADS_WORD_GUIDE =
+  '- Wajib pakai kosa kata kasual harian: "udah" (bukan sudah), "yg" (bukan yang), "gak" (bukan tidak), "kalo" (bukan kalau), "gimana" (bukan bagaimana), "emang" (bukan memang), "aja" (bukan saja), "tapi" (bukan tetapi/namun), "kenapa" (bukan mengapa), "kayak" (bukan seperti), "pake" (bukan memakai/menggunakan/pakai), "bikin" (bukan membuat), "beli" (bukan membeli), "liat" (bukan melihat), "makasih" (bukan terima kasih), "karna" (bukan karena), "beneran", "sebenernya", "dikit", "cuma" (bukan hanya).';
+
+const CASUAL_THREADS_POST_STYLE_RULES = [
+  '- Tulis dgn gaya bahasa Threads Indonesia yg beneran natural kayak orang biasa curhat/ngobrol di HP (pakai kata ganti "aku", BUKAN "saya"/"Anda").',
+  CASUAL_THREADS_WORD_GUIDE,
+  '- Hindari bahasa iklan kaku & template AI seperti "Halo sobat hemat!", "Halo teman-teman!", "Halo semuanya!", "Wah, menarik sekali!", "Jangan sampai ketinggalan!", "Sangat direkomendasikan!", "sangat ...", "... sekali", atau "apakah ..." (ganti jadi "... banget", "... gak?", atau "... kah?").',
+  '- Boleh selipkan partikel ngobrol santai seperlunya (sih, kok, nih, dong, deh, ya) dan sesekali mulai pakai huruf kecil biar gak kaku kayak bot. Hindari spam tanda seru (!).',
+];
+
+const CASUAL_THREADS_REPLY_STYLE_RULES = [
+  '- DILARANG keras menyebut atau menulis @username / nama akun siapa pun (baik pengomentar maupun pemilik post). Kalau mau menyapa, cukup panggil "kak" atau "kakak", atau langsung jawab santai tanpa sapaan.',
+  '- Tulis dgn gaya chat Threads Indonesia yg beneran natural kayak ngetik santai di HP (pakai kata ganti "aku", BUKAN "saya"/"Anda").',
+  CASUAL_THREADS_WORD_GUIDE,
+  '- Hindari pola baku & template CS/AI seperti "Halo kak!", "Wah, menarik sekali!", "Terima kasih banyak atas...", "Tentu saja!", "Semoga bermanfaat ya!", "Sangat membantu", "sangat ...", "... sekali", atau "apakah ..." (ganti jadi "... banget", "... gak?", atau "... kah?").',
+  '- Boleh selipkan partikel ngobrol santai seperlunya (sih, kok, nih, dong, deh, ya) dan sesekali mulai pakai huruf kecil biar gak kaku kayak bot. Maksimal 1 emoji natural, 0% hashtag (#), hindari spam tanda seru (!).',
+  '- Contoh JANGAN (kaku/bot): "Halo @budi123, terima kasih sudah berbagi rekomendasi yang sangat bagus!"',
+  '- Contoh BAGUS (natural Threads): "wah makasih kak infonya, itu udah dipake brp lama awet gak?"',
+];
+
+const URL_SEGMENT_RE = /(https?:\/\/\S+|www\.\S+)/gi;
+
+function escapeRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchReplacementCase(
+  original: string,
+  replacement: string,
+  fullText: string,
+  offset: number,
+): string {
+  if (!original) return replacement;
+  const first = original[0];
+  const isOriginalUpper = first >= 'A' && first <= 'Z';
+  if (!isOriginalUpper) return replacement;
+  // Only capitalize if it's genuinely at the start of a sentence (avoids mid-sentence "menurut Anda" -> "menurut Kak")
+  const before = fullText.slice(0, offset);
+  const atSentenceStart = offset === 0 || /(?:[.!?\n]\s*)$/.test(before);
+  if (atSentenceStart) {
+    return replacement[0].toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
+}
+
+const BASE_CASUAL_WORD_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\bterima\s+kasih\b/gi, 'makasih'],
+  [/\bbenar[\s-]+benar\b/gi, 'beneran'],
+  [/\bsudah\b/gi, 'udah'],
+  [/\byang\b/gi, 'yg'],
+  [/\btidak\b/gi, 'gak'],
+  [/\bkalau\b/gi, 'kalo'],
+  [/\bbagaimana\b/gi, 'gimana'],
+  [/\bmemang\b/gi, 'emang'],
+  [/\bsaja\b/gi, 'aja'],
+  [/\btetapi\b/gi, 'tapi'],
+  [/\bnamun\b/gi, 'tapi'],
+  [/\bmengapa\b/gi, 'kenapa'],
+  [/\bseperti\b/gi, 'kayak'],
+  [/\b(?:memakai|menggunakan|pakai)\b/gi, 'pake'],
+  [/\bmembuat\b/gi, 'bikin'],
+  [/\bmembeli\b/gi, 'beli'],
+  [/\bmelihat\b/gi, 'liat'],
+  [/\bsaya\b/gi, 'aku'],
+  [/\bsebenarnya\b/gi, 'sebenernya'],
+  [/\bsedikit\b/gi, 'dikit'],
+  [/\bkarena\b/gi, 'karna'],
+];
+
+/**
+ * Normalizes AI-generated Threads copy (posts, discussions, stories, soft-sell replies, and comment replies)
+ * to sound like a natural Indonesian Threads user while preserving URLs and line breaks intact.
+ */
+export function humanizeIndonesianThreadsText(
+  text: string,
+  options?: { isReply?: boolean; commenterUsername?: string },
+): string {
+  if (!text) return '';
+
+  const isReply = options?.isReply ?? false;
+  const parts = text.split(URL_SEGMENT_RE);
+  const rawUser = (options?.commenterUsername ?? '').replace(/^@+/, '').trim();
+  const shouldStripBareUsername =
+    isReply &&
+    rawUser.length > 0 &&
+    rawUser.toLowerCase() !== 'netizen' &&
+    (/[0-9_.]/.test(rawUser) || rawUser.length >= 7);
+  const bareUserRe = shouldStripBareUsername
+    ? new RegExp(`\\b${escapeRegexLiteral(rawUser)}\\b`, 'gi')
+    : null;
+
+  const wordRules: Array<[RegExp, string]> = [
+    ...BASE_CASUAL_WORD_REPLACEMENTS,
+    [/\banda\b/gi, isReply ? 'kak' : 'kamu'],
+  ];
+
+  const processed = parts.map((segment, idx) => {
+    // Odd indices are captured URL segments — keep them 100% untouched
+    if (idx % 2 === 1) return segment;
+
+    let out = segment;
+
+    if (isReply) {
+      // 1. Remove robotic opening greetings with username or "Halo kak!"
+      out = out.replace(/^\s*(?:halo|hai|hi)\s+(?:kak(?:ak)?\s+)?@[A-Za-z0-9._]{2,}[,!:\s-]*/i, '');
+      out = out.replace(/^\s*@[A-Za-z0-9._]{2,}[,!:\s-]+/, '');
+      out = out.replace(/^\s*(?:halo|hai)\s+kak(?:ak)?[,!]?\s+/i, '');
+
+      // 2. Replace "kak @username" -> "kak" and remaining "@username" -> "kak"
+      out = out.replace(/\b(kak(?:ak)?)\s+@[A-Za-z0-9._]{2,}\b/gi, '$1');
+      out = out.replace(/@[A-Za-z0-9._]{2,}/g, 'kak');
+
+      // 3. Also clean bare username without "@" if it looks like an account handle
+      if (bareUserRe) {
+        out = out.replace(
+          new RegExp(
+            `^\\s*(?:halo|hai|hi)\\s+(?:kak(?:ak)?\\s+)?${escapeRegexLiteral(rawUser)}[,!:\\s-]*`,
+            'i',
+          ),
+          '',
+        );
+        out = out.replace(new RegExp(`\\b(kak(?:ak)?)\\s+${escapeRegexLiteral(rawUser)}\\b`, 'gi'), '$1');
+        out = out.replace(bareUserRe, 'kak');
+      }
+    } else {
+      // Strip stiff broadcast openings on posts ("Halo sobat hemat!", "Halo teman-teman!", "Halo semuanya!")
+      out = out.replace(
+        /^\s*(?:halo|hai)\s+(?:sobat(?:\s+hemat)?|teman-teman|semuanya|guys|bestie)[,!]?\s+/i,
+        '',
+      );
+    }
+
+    // 4. Normalize formal Indonesian words -> casual Threads equivalents
+    for (const [pattern, replacement] of wordRules) {
+      out = out.replace(pattern, (match, offset: number, whole: string) =>
+        matchReplacementCase(match, replacement, whole, offset),
+      );
+    }
+
+    // 5. Collapse accidental duplicate "kak kak" and tidy horizontal spacing (keep newlines)
+    if (isReply) {
+      out = out.replace(/\bkak(?:ak)?(?:\s+kak(?:ak)?)+\b/gi, (m, offset: number, whole: string) =>
+        matchReplacementCase(m, 'kak', whole, offset),
+      );
+    }
+    out = out.replace(/[ \t]{2,}/g, ' ');
+    out = out.replace(/[ \t]+([,!?.)])/g, '$1');
+    return out;
+  });
+
+  return processed.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Convenience wrapper for replies (/komen and /balas): strips @usernames and maps "Anda" -> "kak".
+ */
+export function humanizeIndonesianThreadsReply(text: string, commenterUsername?: string): string {
+  return humanizeIndonesianThreadsText(text, { isReply: true, commenterUsername });
+}
+
 export interface GenerateCaptionInput {
   productName: string;
   originalPrice: number | null;
@@ -263,9 +423,9 @@ export async function generateAffiliateCaptions(
 
   const linkRule =
     input.linkMode === 'reply_media'
-      ? 'JANGAN masukkan URL/link di dalam teks caption. Post utama ini 100% TEKS ONLY (tanpa foto & tanpa link). Tulis hook/cerita/review yang bikin penasaran & akhiri dengan ajakan halus bahwa foto produk + link ada di komentar/reply (contoh: "Foto produk & link-nya aku taruh di komentar ya 👇").'
+      ? 'JANGAN masukkan URL/link di dalam teks caption. Post utama ini 100% TEKS ONLY (tanpa foto & tanpa link). Tulis hook/cerita/review yg bikin penasaran & akhiri dgn ajakan halus bahwa foto produk + link ada di komentar/reply (contoh: "Foto produk & link-nya aku taruh di komentar ya 👇").'
       : input.linkMode === 'reply'
-        ? 'JANGAN masukkan URL/link di dalam teks caption. Akhiri dengan ajakan halus bahwa link ada di kolom komentar/reply (contoh: "Link-nya saya taruh di komentar ya 👇").'
+        ? 'JANGAN masukkan URL/link di dalam teks caption. Akhiri dgn ajakan halus bahwa link ada di kolom komentar/reply (contoh: "Link-nya aku taruh di komentar ya 👇").'
         : `Sertakan link Shopee ini secara rapi di bagian akhir caption: ${input.shopeeUrl}`;
 
   const systemPrompt = [
@@ -274,7 +434,8 @@ export async function generateAffiliateCaptions(
     '',
     'Aturan wajib:',
     `- ${linkRule}`,
-    '- Jangan pakai hashtag (#) di dalam badan teks caption (karena Threads memakai fitur Topic Tag terpisah).',
+    ...CASUAL_THREADS_POST_STYLE_RULES,
+    '- Jangan pakai hashtag (#) di dalam badan teks caption (karna Threads pake fitur Topic Tag terpisah).',
     '- Caption Threads: 2-4 kalimat, maksimal 420 karakter, enak dibaca di HP (boleh pakai 1-2 baris kosong & maksimal 2 emoji relevan).',
     '- Caption X: ringkas, punchy, maksimal 220 karakter (sisakan ruang jika link di caption).',
     '- topic_tag: 1 kata/frasa singkat bahasa Indonesia tanpa tanda # (contoh: "Rekomendasi Shopee", "Gadget Murah", "Skincare Lokal", "Perlengkapan Rumah") maksimal 30 karakter.',
@@ -307,8 +468,8 @@ export async function generateAffiliateCaptions(
     topic_tag?: string;
   }>(content);
 
-  let threadsCaption = (parsed.threads ?? '').trim();
-  let xCaption = (parsed.x ?? '').trim();
+  let threadsCaption = humanizeIndonesianThreadsText((parsed.threads ?? '').trim());
+  let xCaption = humanizeIndonesianThreadsText((parsed.x ?? '').trim());
 
   // Safety enforcement for link placement without ever cutting off the affiliate URL
   if (input.linkMode === 'caption') {
@@ -390,6 +551,7 @@ export async function generateDiscussionPost(
       '- Part 1 wajib punya hook kuat yang bikin penasaran & akhiri dengan penanda utas ringan seperti "🧵👇" atau "(lanjut di bawah 👇)".',
       '- Part 4 wajib ditutup dengan 1 pertanyaan terbuka yang memancing orang ikut bercerita di kolom komentar.',
       '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
+      ...CASUAL_THREADS_POST_STYLE_RULES,
       '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Cerita Belanja", "Tips Hemat", "Belanja Online").',
       '- Kembalikan HANYA JSON valid dengan format:',
       '{ "parts": ["bagian 1...", "bagian 2...", "bagian 3...", "bagian 4..."], "topic_tag": "..." }',
@@ -430,7 +592,7 @@ export async function generateDiscussionPost(
     }>(content);
 
     const parts = (parsed.parts ?? [])
-      .map((p) => String(p).trim().slice(0, 460))
+      .map((p) => humanizeIndonesianThreadsText(String(p).trim()).slice(0, 460))
       .filter((p) => p.length > 0)
       .slice(0, 6);
 
@@ -464,6 +626,7 @@ export async function generateDiscussionPost(
     'Aturan wajib:',
     '- 0% jualan, 0% promosi, 0% link/URL, 0% hashtag (#) di dalam teks.',
     modeExtraRule,
+    ...CASUAL_THREADS_POST_STYLE_RULES,
     '- Teks Threads: 1-3 kalimat pendek, maksimal 280 karakter, terasa seperti orang asli sedang ngobrol (maksimal 1-2 emoji natural).',
     '- Teks X: versi ringkas maksimal 240 karakter.',
     '- topic_tag: 1 frasa topik singkat bahasa Indonesia tanpa # (maks 30 karakter, contoh: "Rekomendasi Barang", "Belanja Hemat", "Skincare Lokal").',
@@ -511,8 +674,8 @@ export async function generateDiscussionPost(
     topic_tag?: string;
   }>(content);
 
-  const threadsText = (parsed.threads ?? '').trim().slice(0, 495);
-  const xText = ((parsed.x ?? threadsText) || '').trim().slice(0, 275);
+  const threadsText = humanizeIndonesianThreadsText((parsed.threads ?? '').trim()).slice(0, 495);
+  const xText = humanizeIndonesianThreadsText(((parsed.x ?? threadsText) || '').trim()).slice(0, 275);
   const topicTag = sanitizeThreadsTopicTag(parsed.topic_tag ?? topicText ?? 'Belanja Hemat');
 
   if (!threadsText) {
@@ -543,8 +706,8 @@ export async function generateSoftSellReply(
   const env = getEnv();
   const client = getAIClient();
   const fallbackBody = input.productHint
-    ? `Btw buat yang penasaran sama ${input.productHint} yang aku bahas di atas, ini link tokonya yang amanah kemarin aku cek 👇`
-    : 'Btw buat yang penasaran barang yang aku ceritain di atas, link produknya aku taruh di sini ya biar gampang nyarinya 👇';
+    ? `Btw buat yg penasaran sama ${input.productHint} yg aku bahas di atas, ini link tokonya yg amanah kemarin aku cek 👇`
+    : 'Btw buat yg penasaran barang yg aku ceritain di atas, link produknya aku taruh di sini ya biar gampang nyarinya 👇';
 
   try {
     const storyContext = input.storyParts
@@ -561,8 +724,9 @@ export async function generateSoftSellReply(
           content: [
             'Kamu menulis 1 reply penutup (soft-selling sangat halus) untuk utas cerita Threads Indonesia.',
             'Aturan wajib:',
-            '- Tulis HANYA 1-2 kalimat pendek yang super natural seperti teman berbagi info, BUKAN iklan hard-sell.',
+            '- Tulis HANYA 1-2 kalimat pendek yg super natural kayak teman berbagi info, BUKAN iklan hard-sell.',
             '- JANGAN sertakan URL, JANGAN pakai hashtag (#), JANGAN pakai kata "affiliate" atau "buruan checkout".',
+            ...CASUAL_THREADS_POST_STYLE_RULES,
             '- Maksimal 170 karakter, akhiri dengan ajakan halus seperti "bisa cek di sini ya 👇".',
             '- Kembalikan teks reply langsung tanpa tanda kutip dan tanpa JSON.',
           ].join('\n'),
@@ -581,10 +745,12 @@ export async function generateSoftSellReply(
       ],
     });
 
-    const raw = (response.choices[0]?.message?.content ?? '')
-      .replace(/^["'`]+|["'`]+$/g, '')
-      .replaceAll(input.shopeeUrl, '')
-      .trim();
+    const raw = humanizeIndonesianThreadsText(
+      (response.choices[0]?.message?.content ?? '')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replaceAll(input.shopeeUrl, '')
+        .trim(),
+    );
 
     const body = raw.length >= 12 ? raw : fallbackBody;
     return fitCaptionWithUrl(body, input.shopeeUrl, 480);
@@ -641,12 +807,12 @@ export async function generateReplySuggestions(
     '1. "santai": ikut nimbrung akrab & relatable seperti teman biasa (0% jualan, 0% link).',
     '2. "lucu": balasan ringan, hangat, sedikit jenaka/witty yang bikin orang tersenyum atau tertarik klik profil (tetap sopan, 0% jualan, 0% link).',
     shopeeUrl
-      ? '3. "membantu": jawaban membantu/rekomendasi super halus dan jujur yang cocok disambung dengan link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "aku pakai yang ini lumayan awet 👇").'
+      ? '3. "membantu": jawaban membantu/rekomendasi super halus dan jujur yang cocok disambung dengan link produk di akhir (JANGAN tulis URL sendiri, cukup akhiri dengan kalimat pengantar natural seperti "aku pake yg ini lumayan awet 👇").'
       : '3. "membantu": jawaban paling berguna, informatif, atau kasih tips/solusi praktis terkait isi postingan (0% jualan, 0% link).',
     '',
     'Aturan wajib:',
     '- Setiap balasan 1-2 kalimat pendek, maksimal 210 karakter, enak dibaca di HP.',
-    '- Bahasa Indonesia kasual khas Threads (boleh pakai "aku/gue/kak" menyesuaikan nada post target), maksimal 1 emoji natural, 0% hashtag (#), jangan pakai sapaan kaku seperti "Halo kak!".',
+    ...CASUAL_THREADS_REPLY_STYLE_RULES,
     '- detected_context: ringkasan sangat singkat (maks 80 karakter) tentang apa yang dibahas di postingan target.',
     '- Kembalikan HANYA JSON valid dengan format:',
     '{ "detected_context": "...", "santai": "...", "lucu": "...", "membantu": "..." }',
@@ -717,9 +883,9 @@ export async function generateReplySuggestions(
     membantu?: string;
   }>(content);
 
-  const santaiText = (parsed.santai ?? '').trim().slice(0, 320);
-  const lucuText = (parsed.lucu ?? '').trim().slice(0, 320);
-  let membantuText = (parsed.membantu ?? '').trim().slice(0, 320);
+  const santaiText = humanizeIndonesianThreadsReply((parsed.santai ?? '').trim()).slice(0, 320);
+  const lucuText = humanizeIndonesianThreadsReply((parsed.lucu ?? '').trim()).slice(0, 320);
+  let membantuText = humanizeIndonesianThreadsReply((parsed.membantu ?? '').trim()).slice(0, 320);
 
   if (shopeeUrl && membantuText) {
     membantuText = fitCaptionWithUrl(membantuText.replaceAll(shopeeUrl, '').trim(), shopeeUrl, 450);
@@ -895,11 +1061,11 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
     'Kamu adalah pemilik akun Threads "Chackout Hemat" yang ramah, santai, dan hangat saat membalas komentar netizen di postinganmu sendiri.',
     roleGuidanceMap[input.postKind],
     'Aturan wajib:',
-    '- Tulis HANYA 1 balasan singkat (1-2 kalimat, maks 220 karakter) berbahasa Indonesia kasual yang sangat natural seperti teman ngobrol.',
-    '- Jangan pakai hashtag (#), jangan pakai sapaan kaku robotik, maks 1 emoji natural.',
+    '- Tulis HANYA 1 balasan singkat (1-2 kalimat, maks 220 karakter) berbahasa Indonesia santai khas Threads.',
+    ...CASUAL_THREADS_REPLY_STYLE_RULES,
     ...(hasHistory
       ? [
-          '- Perhatikan seluruh riwayat saling balas sebelumnya di cabang komentar ini agar balasanmu 100% nyambung (JANGAN mengulang pertanyaan yang sudah dijawab atau mengulang hal yang sudah kita katakan sebelumnya).',
+          '- Perhatikan seluruh riwayat saling balas sebelumnya di cabang komentar ini agar balasanmu 100% nyambung (JANGAN mengulang pertanyaan yg udah dijawab atau mengulang hal yg udah kita katakan sebelumnya). Label @username di riwayat hanya untuk membedakan penutur — JANGAN tulis @username di balasanmu.',
         ]
       : []),
     linkInstruction,
@@ -962,8 +1128,8 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
   userLines.push(
     '',
     hasHistory
-      ? `Komentar terbaru yang perlu dibalas dari @${input.commenterUsername || 'netizen'}:`
-      : `Komentar dari @${input.commenterUsername || 'netizen'}:`,
+      ? `Komentar terbaru yg perlu dibalas (dari @${input.commenterUsername || 'netizen'} — JANGAN sebut username-nya di balasan):`
+      : 'Komentar netizen yg perlu dibalas:',
     `"${input.commentText.slice(0, 500)}"`,
   );
 
@@ -1008,7 +1174,7 @@ export async function generateIncomingCommentReplyDraft(
 
     const rawContent = res.choices[0]?.message?.content ?? '';
     const parsed = parseIncomingCommentDraftResponse(rawContent, allowLinkOffer, shouldIncludeLink);
-    let body = parsed.reply;
+    let body = humanizeIndonesianThreadsReply(parsed.reply, input.commenterUsername);
     const finalIncludeLink = allowLinkOffer && parsed.includeLink;
 
     if (!body) {
