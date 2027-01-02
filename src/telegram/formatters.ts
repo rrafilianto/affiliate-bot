@@ -1,7 +1,23 @@
 import { InlineKeyboard } from 'grammy';
-import type { BannerStyle, BotSettings, CaptionStyle, DiscussionMode, IncomingComment, LinkMode, QueueItem } from '../types/index.js';
+import type {
+  BannerStyle,
+  BotSettings,
+  CaptionStyle,
+  DiscussionMode,
+  IncomingComment,
+  LinkMode,
+  PostLog,
+  PostMetrics,
+  QueueItem,
+} from '../types/index.js';
 import type { PerformanceReportData, GroupStats } from '../services/report.service.js';
-import type { CommentHistoryTurn, ReplyAssistResult } from '../services/ai.service.js';
+import {
+  classifyIncomingComment,
+  containsExternalUrl,
+  isTopLevelThreadsComment,
+  type CommentHistoryTurn,
+  type ReplyAssistResult,
+} from '../services/ai.service.js';
 import type { AutoFillResult } from '../services/autofill.service.js';
 import { formatRupiah } from './parsers.js';
 
@@ -407,9 +423,10 @@ export function formatIncomingCommentHtml(
     ? ` (<a href="${escapeHtml(comment.comment_permalink)}">Lihat di Threads</a>)`
     : '';
   const draft = (comment.ai_draft_reply ?? '').trim() || '(Belum ada draf balasan)';
+  const classification = classifyIncomingComment(comment.comment_text);
 
   const lines = [
-    `💬 <b>Komentar Baru (#${comment.id})</b>${postLink}`,
+    `💬 <b>Komentar Baru (#${comment.id})</b> · <b>${classification.badge}</b>${postLink}`,
     `📌 Post [${kindBadge}]: <b>${escapeHtml(postTitle.slice(0, 55))}</b>`,
   ];
 
@@ -431,12 +448,100 @@ export function formatIncomingCommentHtml(
 }
 
 export function buildIncomingCommentKeyboard(comment: IncomingComment): InlineKeyboard {
-  return new InlineKeyboard()
+  const draftHasLink = containsExternalUrl(comment.ai_draft_reply ?? '');
+  const canHide = isTopLevelThreadsComment(comment);
+
+  const kb = new InlineKeyboard()
     .text('✅ Kirim Balasan', `cmt:send:${comment.id}`)
     .text('🔄 Ganti Draf', `cmt:regen:${comment.id}`)
     .row()
     .text('✏️ Edit Balasan', `cmt:edit:${comment.id}`)
-    .text('❌ Abaikan', `cmt:ignore:${comment.id}`);
+    .text(draftHasLink ? '🔗 Lepas Link' : '🔗 + Link Produk', draftHasLink ? `cmt:unlink:${comment.id}` : `cmt:addlink:${comment.id}`)
+    .row();
+
+  if (canHide) {
+    kb.text('🙈 Sembunyikan', `cmt:hide:${comment.id}`);
+  }
+  kb.text('❌ Abaikan', `cmt:ignore:${comment.id}`);
+  return kb;
+}
+
+export function buildUnhideCommentKeyboard(commentId: number): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('👁 Tampilkan Lagi', `cmt:unhide:${commentId}`)
+    .text('❌ Tutup', 'ui:close');
+}
+
+export function formatViralPostAlertHtml(
+  log: PostLog,
+  metrics: PostMetrics,
+  settings: Pick<BotSettings, 'viral_views_threshold' | 'viral_replies_threshold'>,
+): string {
+  const title = log.queue_items?.product_name?.trim() || `Post #${log.queue_item_id}`;
+  const kindLabel =
+    (log.post_type ?? 'product') === 'discussion'
+      ? log.caption_style === 'to_the_point'
+        ? '📖 Utas Cerita'
+        : log.caption_style === 'santai'
+          ? '🎯 Spill'
+          : '💬 Obrolan'
+      : '🛍️ Produk';
+  const views = metrics.views ?? 0;
+  const likes = metrics.likes ?? 0;
+  const replies = metrics.replies ?? 0;
+  const reposts = metrics.reposts ?? 0;
+  const repostPart = reposts > 0 ? ` | 🔁 ${reposts}` : '';
+  const linkLine = log.post_url
+    ? `🔗 <a href="${escapeHtml(log.post_url)}">Buka Postingan di Threads</a>`
+    : '';
+  const hasExistingLink = Boolean(log.queue_items?.shopee_url?.trim());
+  const linkNote = hasExistingLink
+    ? '<i>(Post ini sudah ada link produk — kamu tetap bisa tambah reply soft-sell produk lain atau bikin Part 2!)</i>'
+    : '<i>Post organik ini lagi didorong algoritma! Cocok buat selipkan 1 reply soft-sell link Shopee atau langsung bikin Part 2 di niche yg sama.</i>';
+
+  return [
+    `🔥 <b>Post Lagi Ramai! (#${log.queue_item_id})</b>`,
+    `📌 [${kindLabel}]: <b>${escapeHtml(title.slice(0, 65))}</b>`,
+    `👀 <b>${views}</b> views | ❤️ <b>${likes}</b> | 💬 <b>${replies}</b> replies${repostPart}`,
+    ...(linkLine ? [linkLine] : []),
+    '',
+    linkNote,
+    `<i>Ambang batas aktif: ≥${settings.viral_views_threshold ?? 100} views atau ≥${settings.viral_replies_threshold ?? 5} replies (bisa diatur di /setting).</i>`,
+  ].join('\n');
+}
+
+export function buildViralPostAlertKeyboard(log: PostLog): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('🔗 Tambah Reply Link Produk', `viral:link:${log.queue_item_id}`)
+    .row()
+    .text('✨ Buat Post Part 2', `viral:part2:${log.queue_item_id}`)
+    .text('❌ Tutup', 'ui:close');
+}
+
+export function formatViralSoftSellPreviewHtml(
+  queueItemId: number,
+  postTitle: string,
+  replyText: string,
+  postUrl?: string | null,
+): string {
+  const linkPart = postUrl ? ` (<a href="${escapeHtml(postUrl)}">Post Asli</a>)` : '';
+  return [
+    `🔗 <b>Preview Reply Soft-Sell untuk Post #${queueItemId}</b>${linkPart}`,
+    `📌 ${escapeHtml(postTitle.slice(0, 65))}`,
+    '',
+    `<pre>${escapeHtml(replyText.slice(0, 495))}</pre>`,
+    '',
+    '<i>Review dulu sebelum dikirim sebagai reply di bawah post yg lagi ramai ini.</i>',
+  ].join('\n');
+}
+
+export function buildViralSoftSellPreviewKeyboard(sessionKey: string): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('✅ Kirim Reply ke Threads', `vsoft:send:${sessionKey}`)
+    .text('🔄 Ganti Teks', `vsoft:regen:${sessionKey}`)
+    .row()
+    .text('✏️ Edit Manual', `vsoft:edit:${sessionKey}`)
+    .text('❌ Batal', `vsoft:cancel:${sessionKey}`);
 }
 
 export function buildMoreCommentsKeyboard(nextBatchSize: number): InlineKeyboard {
@@ -483,6 +588,10 @@ export function formatHelpMessage(settings: BotSettings): string {
     cmtInterval > 0
       ? `• Cek Komentar: <b>Tiap ${cmtInterval} jam</b> (${cmtDays} hari terakhir, jam tenang 23:00–07:00)`
       : '• Cek Komentar: <b>OFF</b> (manual via /komen)';
+  const viralLine =
+    settings.viral_alert_enabled !== false
+      ? `• Notif Post Ramai: <b>ON</b> (≥${settings.viral_views_threshold ?? 100} views atau ≥${settings.viral_replies_threshold ?? 5} replies)`
+      : '• Notif Post Ramai: <b>OFF</b>';
 
   return [
     '🤖 <b>Shopee Affiliate Bot — Panduan & Perintah</b>',
@@ -499,18 +608,19 @@ export function formatHelpMessage(settings: BotSettings): string {
     '• /diskusi — Buat post obrolan organik, <code>/diskusi spill [topik]</code>, atau <code>/diskusi cerita [topik]</code> (opsional tambah link &amp; foto polos di reply)',
     '• /stok — Buat 3–6 draft organik sekaligus dari produk tren berbeda (contoh: <code>/stok 3</code> atau <code>/stok 4 rumah</code>)',
     '• /balas — Asisten balas cepat post Threads orang lain (kirim <code>/balas teks post</code>, ketik <code>/balas</code> lalu kirim teks/screenshot, atau screenshot + caption <code>/balas</code>)',
-    '• /komen — Scan &amp; balas komentar masuk di postinganmu (dengan konteks riwayat saling balas)',
+    '• /komen — Scan &amp; balas komentar masuk (prioritas tanya link/harga, tombol + link produk, &amp; sembunyikan spam)',
     '• /antrean — Kelola &amp; edit antrean atau item gagal (edit via tombol ✏️ atau <code>/antrean edit ID</code>, naikkan prioritas, post sekarang, retry, hapus)',
     '• /report — Laporan performa (avg &amp; total) &amp; eksperimen A/B (default 7 hari, bisa <code>/report 14</code> atau <code>/report 30</code>)',
     '• /test — Tes koneksi Supabase, AI, Threads API, YouTube &amp; Google Trends (bisa <code>/test ai</code>, <code>/test threads</code>, <code>/test trend</code>)',
     '• /cleanup — Bersihkan draft menggantung (&gt;24 jam) &amp; file Storage post lama (&gt;14 hari)',
-    '• /setting — Atur jadwal, timezone, jitter, auto-fill pagi, smart mix, gaya banner, link/foto, prompt AI, reply, &amp; monitor komentar',
+    '• /setting — Atur jadwal, timezone, jitter, auto-fill pagi, smart mix, gaya banner, link/foto, prompt AI, reply, notif post ramai, &amp; monitor komentar',
     '',
     `⏰ <b>Jadwal Aktif (${escapeHtml(settings.timezone)}):</b>`,
     `• Digest &amp; Auto-Fill Pagi: <b>${escapeHtml(settings.digest_time)}</b> (${settings.auto_fill_morning_slots !== false ? 'Auto-Fill ON' : 'Auto-Fill OFF'})`,
     `• Auto-Post: <b>${escapeHtml(settings.post_times.join(', '))}</b> (jitter ±${settings.schedule_jitter_minutes} mnt)`,
     `• Report Harian: <b>${escapeHtml(settings.report_time)}</b>`,
     cmtScheduleLine,
+    viralLine,
   ].join('\n');
 }
 

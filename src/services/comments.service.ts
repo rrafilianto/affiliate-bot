@@ -17,10 +17,14 @@ import {
   type ThreadsConversationReply,
 } from '../publishers/threads.publisher.js';
 import {
+  classifyIncomingComment,
   generateIncomingCommentReplyDraft,
+  isTopLevelThreadsComment,
   resolveCommentPostKind,
+  type CommentClassification,
   type CommentHistoryTurn,
 } from './ai.service.js';
+export { classifyIncomingComment, isTopLevelThreadsComment, type CommentClassification };
 import {
   buildIncomingCommentKeyboard,
   buildMoreCommentsKeyboard,
@@ -363,16 +367,42 @@ export async function resolveCommentConversationHistory(
   }
 }
 
+/**
+ * Prioritizes incoming comments so hot buyer inquiries (🔥 TANYA LINK/HARGA) appear first,
+ * followed by normal conversations (💬 NGOBROL), and affiliate promo link droppers (🔗 NITIP LINK) last.
+ */
+export function sortIncomingCommentsByPriority(comments: IncomingComment[]): IncomingComment[] {
+  return [...comments].sort((a, b) => {
+    const pA = classifyIncomingComment(a.comment_text).priority;
+    const pB = classifyIncomingComment(b.comment_text).priority;
+    if (pA !== pB) return pA - pB;
+    const tA = a.comment_timestamp ? new Date(a.comment_timestamp).getTime() : 0;
+    const tB = b.comment_timestamp ? new Date(b.comment_timestamp).getTime() : 0;
+    if (tA !== tB) return tA - tB;
+    return a.id - b.id;
+  });
+}
+
+export interface GenerateCommentDraftOptions {
+  forceLinkUrl?: string | null;
+  forceLinkHint?: string;
+  forceNoLink?: boolean;
+}
+
 export async function generateAndSaveCommentDraft(
   comment: IncomingComment,
   avoidPrevious?: string[],
   preloadedHistory?: CommentHistoryTurn[],
+  options?: GenerateCommentDraftOptions,
 ): Promise<IncomingComment> {
   const qi = comment.queue_items;
   const postTitle = qi?.product_name ?? `Post #${comment.queue_item_id ?? '-'}`;
   const postKind = resolveCommentPostKind(qi?.post_type, qi?.caption_style);
   const postCaption = qi?.caption_threads ?? '';
-  const shopeeUrl = qi?.shopee_url || null;
+  const shopeeUrl = options?.forceNoLink
+    ? null
+    : (options?.forceLinkUrl?.trim() || qi?.shopee_url || null);
+  const forceIncludeLink = Boolean(!options?.forceNoLink && options?.forceLinkUrl?.trim());
   const conversationHistory =
     preloadedHistory ?? (await resolveCommentConversationHistory(comment));
 
@@ -385,6 +415,8 @@ export async function generateAndSaveCommentDraft(
     promoPrice: qi?.promo_price ?? null,
     discountPercent: qi?.discount_percent ?? null,
     shopeeUrl,
+    forceIncludeLink,
+    forceLinkHint: options?.forceLinkHint,
     conversationHistory,
     commenterUsername: comment.author_username,
     commentText: comment.comment_text,
@@ -401,8 +433,7 @@ export interface DeliverCommentsResult {
 
 /**
  * Sends up to `maxBatch` (default 10) pending incoming comments to Telegram with AI reply drafts
- * and action buttons. Unnotified comments are always delivered first; remaining unnotified comments
- * stay queued in Supabase for the next scheduled cycle (or immediate loading via /komen / button).
+ * and action buttons. Prioritizes high-intent link/price inquiries first within each batch.
  */
 export async function deliverPendingCommentsToTelegram(
   bot: Bot,
@@ -411,11 +442,14 @@ export async function deliverPendingCommentsToTelegram(
 ): Promise<DeliverCommentsResult> {
   const maxBatch = Math.min(10, Math.max(1, options?.maxBatch ?? DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE));
   const includeAlreadyNotified = options?.includeAlreadyNotified ?? false;
+  const fetchLimit = Math.max(maxBatch, 40);
 
-  let batch = await listPendingUnnotifiedComments(maxBatch);
-  if (includeAlreadyNotified && batch.length === 0) {
-    batch = await listPendingComments(maxBatch);
+  let pool = await listPendingUnnotifiedComments(fetchLimit);
+  if (includeAlreadyNotified && pool.length === 0) {
+    pool = await listPendingComments(fetchLimit);
   }
+
+  const batch = sortIncomingCommentsByPriority(pool).slice(0, maxBatch);
 
   if (batch.length === 0) {
     return { sentCount: 0, remainingUnnotified: 0 };

@@ -11,6 +11,7 @@ import {
   isWithinQuietHours,
   syncIncomingComments,
 } from '../services/comments.service.js';
+import { checkAndNotifyViralPosts } from '../services/viral.service.js';
 import { formatCleanupSummaryHtml, runAutoCleanup } from '../services/cleanup.service.js';
 import { refreshThreadsLongLivedToken } from '../publishers/threads.publisher.js';
 import { getAppToken } from '../db/tokens.repo.js';
@@ -34,6 +35,9 @@ function scheduleSignature(settings: {
   schedule_jitter_minutes: number;
   comment_check_interval_hours?: number;
   comment_lookback_days?: number;
+  viral_alert_enabled?: boolean;
+  viral_views_threshold?: number;
+  viral_replies_threshold?: number;
 }): string {
   return JSON.stringify([
     settings.timezone,
@@ -43,6 +47,9 @@ function scheduleSignature(settings: {
     settings.schedule_jitter_minutes,
     settings.comment_check_interval_hours ?? 2,
     settings.comment_lookback_days ?? 7,
+    settings.viral_alert_enabled !== false,
+    settings.viral_views_threshold ?? 100,
+    settings.viral_replies_threshold ?? 5,
   ]);
 }
 
@@ -166,6 +173,10 @@ export class DynamicScheduler {
             link_preview_options: { is_disabled: true },
             reply_markup: buildReportKeyboard(7),
           });
+          // Reuse freshly-synced insights to catch any hot posts right away
+          await checkAndNotifyViralPosts(this.bot, env.TELEGRAM_ADMIN_CHAT_ID).catch((vErr) =>
+            console.warn('[cron:report:viral] error:', vErr),
+          );
         } catch (err) {
           console.error('[cron:report] error:', err);
           const msg = err instanceof Error ? err.message : String(err);
@@ -248,14 +259,15 @@ export class DynamicScheduler {
     );
     this.tasks.push(cleanupTask);
 
-    // 5b. Incoming Threads comments monitor (every N hours, skipping quiet hours 23:00-06:59)
+    // 5b. Incoming Threads comments monitor + Viral Post Alert (every N hours, skipping quiet hours 23:00-06:59)
     const commentInterval = settings.comment_check_interval_hours ?? 2;
+    const viralEnabled = settings.viral_alert_enabled !== false;
     if (commentInterval > 0 && env.ENABLE_THREADS) {
       const commentTask = cron.schedule(
         `0 */${commentInterval} * * *`,
         async () => {
           if (isWithinQuietHours(new Date(), tz, 23, 7)) {
-            console.log(`[cron:comments] Jam tenang (23:00–07:00 ${tz}), skip cek komentar.`);
+            console.log(`[cron:comments] Jam tenang (23:00–07:00 ${tz}), skip cek komentar & post ramai.`);
             return;
           }
           try {
@@ -276,10 +288,43 @@ export class DynamicScheduler {
           } catch (err) {
             console.error('[cron:comments] error:', err);
           }
+
+          if (viralEnabled) {
+            try {
+              const viralRes = await checkAndNotifyViralPosts(this.bot, env.TELEGRAM_ADMIN_CHAT_ID);
+              if (viralRes.alertedCount > 0) {
+                console.log(
+                  `[cron:viral] Cek ${viralRes.checkedPosts} post: kirim ${viralRes.alertedCount} notif post ramai (${viralRes.alertedQueueItemIds.map((i) => `#${i}`).join(', ')}).`,
+                );
+              }
+            } catch (err) {
+              console.error('[cron:viral] error:', err);
+            }
+          }
         },
         { timezone: tz },
       );
       this.tasks.push(commentTask);
+    } else if (viralEnabled && env.ENABLE_THREADS) {
+      // If comment auto-check is OFF but Viral Alert is ON, still check hot posts every 3 hours (outside quiet hours)
+      const viralOnlyTask = cron.schedule(
+        '0 */3 * * *',
+        async () => {
+          if (isWithinQuietHours(new Date(), tz, 23, 7)) return;
+          try {
+            const viralRes = await checkAndNotifyViralPosts(this.bot, env.TELEGRAM_ADMIN_CHAT_ID);
+            if (viralRes.alertedCount > 0) {
+              console.log(
+                `[cron:viral] Cek ${viralRes.checkedPosts} post: kirim ${viralRes.alertedCount} notif post ramai.`,
+              );
+            }
+          } catch (err) {
+            console.error('[cron:viral] error:', err);
+          }
+        },
+        { timezone: tz },
+      );
+      this.tasks.push(viralOnlyTask);
     }
 
     // 6. Watch for direct Supabase Table Editor changes to schedule/timezone every 5 minutes

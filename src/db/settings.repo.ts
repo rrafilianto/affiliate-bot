@@ -82,6 +82,22 @@ export async function updateSettings(patch: BotSettingsPatch): Promise<BotSettin
   ) {
     throw new Error('comment_lookback_days harus angka bulat antara 1 sampai 30 hari');
   }
+  if (
+    patch.viral_views_threshold !== undefined &&
+    (!Number.isInteger(patch.viral_views_threshold) ||
+      patch.viral_views_threshold < 10 ||
+      patch.viral_views_threshold > 1_000_000)
+  ) {
+    throw new Error('viral_views_threshold harus angka bulat antara 10 sampai 1000000');
+  }
+  if (
+    patch.viral_replies_threshold !== undefined &&
+    (!Number.isInteger(patch.viral_replies_threshold) ||
+      patch.viral_replies_threshold < 1 ||
+      patch.viral_replies_threshold > 10_000)
+  ) {
+    throw new Error('viral_replies_threshold harus angka bulat antara 1 sampai 10000');
+  }
 
   const supabase = getSupabase();
   const { data, error } = await supabase

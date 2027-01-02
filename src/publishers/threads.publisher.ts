@@ -681,6 +681,39 @@ export async function replyToThreadsComment(
 }
 
 /**
+ * Hides or unhides a top-level reply on one of our own Threads posts via
+ * POST /v1.0/{reply_id}/manage_reply (requires threads_manage_replies).
+ */
+export async function manageThreadsReplyVisibility(
+  replyId: string,
+  hide: boolean,
+): Promise<{ success: boolean }> {
+  const { accessToken } = await resolveThreadsCredentials();
+  const params = new URLSearchParams({
+    hide: hide ? 'true' : 'false',
+    access_token: accessToken,
+  });
+
+  const res = await withTransientRetry(
+    async () =>
+      threadsFetch<{ success?: boolean }>(
+        `${THREADS_API_BASE}/${encodeURIComponent(replyId)}/manage_reply`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        },
+      ),
+    {
+      maxRetries: 2,
+      baseDelayMs: 2000,
+    },
+  );
+
+  return { success: res.success !== false };
+}
+
+/**
  * Read-only diagnostic check for Threads API:
  * - Verifies token + threads_basic via GET /v1.0/me
  * - Verifies threads_content_publish + daily quotas via GET /v1.0/{userId}/threads_publishing_limit

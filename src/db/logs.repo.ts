@@ -78,6 +78,66 @@ export async function updateLogMetrics(logId: number, metrics: PostMetrics): Pro
   }
 }
 
+export async function getUnalertedRecentThreadsLogs(
+  lookbackHours = 72,
+  limit = 15,
+): Promise<PostLog[]> {
+  const since = new Date(Date.now() - lookbackHours * 60 * 60 * 1000).toISOString();
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('post_logs')
+    .select(
+      '*, queue_items(product_name, banner_public_url, post_type, caption_style, shopee_url, caption_threads, thread_replies)',
+    )
+    .eq('platform', 'threads')
+    .eq('status', 'success')
+    .not('post_id', 'is', null)
+    .is('viral_alerted_at', null)
+    .gte('posted_at', since)
+    .order('posted_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw new Error(`Gagal membaca post_logs untuk viral alert: ${error.message}`);
+  }
+  return (data ?? []) as PostLog[];
+}
+
+export async function markLogViralAlerted(logId: number): Promise<void> {
+  const supabase = getSupabase();
+  const { error } = await supabase
+    .from('post_logs')
+    .update({ viral_alerted_at: new Date().toISOString() })
+    .eq('id', logId);
+
+  if (error) {
+    throw new Error(`Gagal menandai viral_alerted_at untuk post_log #${logId}: ${error.message}`);
+  }
+}
+
+export async function getThreadsSuccessLogByQueueItemId(
+  queueItemId: number,
+): Promise<PostLog | null> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('post_logs')
+    .select(
+      '*, queue_items(product_name, banner_public_url, post_type, caption_style, shopee_url, caption_threads, thread_replies)',
+    )
+    .eq('queue_item_id', queueItemId)
+    .eq('platform', 'threads')
+    .eq('status', 'success')
+    .not('post_id', 'is', null)
+    .order('posted_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Gagal membaca log Threads untuk post #${queueItemId}: ${error.message}`);
+  }
+  return (data as PostLog) ?? null;
+}
+
 export async function getAllLogsSince(days = 7): Promise<PostLog[]> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   const supabase = getSupabase();

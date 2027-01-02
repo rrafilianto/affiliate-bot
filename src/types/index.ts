@@ -30,6 +30,9 @@ export interface BotSettings {
   auto_fill_morning_slots: boolean;
   comment_check_interval_hours: number;
   comment_lookback_days: number;
+  viral_alert_enabled: boolean;
+  viral_views_threshold: number;
+  viral_replies_threshold: number;
   watermark_text: string;
   accent_color: string;
   no_discount_badge: string;
@@ -96,9 +99,18 @@ export interface PostLog {
   error_message: string | null;
   metrics: PostMetrics;
   metrics_updated_at: string | null;
+  viral_alerted_at?: string | null;
   posted_at: string;
   created_at: string;
-  queue_items?: { product_name: string; banner_public_url?: string } | null;
+  queue_items?: {
+    product_name: string;
+    banner_public_url?: string;
+    post_type?: PostType;
+    caption_style?: CaptionStyle;
+    shopee_url?: string;
+    caption_threads?: string;
+    thread_replies?: string[];
+  } | null;
 }
 
 export interface AppToken {
@@ -136,7 +148,7 @@ export interface PublishResult {
   remainingReplies?: string[];
 }
 
-export type CommentStatus = 'pending' | 'replied' | 'ignored';
+export type CommentStatus = 'pending' | 'replied' | 'ignored' | 'hidden';
 
 export interface IncomingComment {
   id: number;

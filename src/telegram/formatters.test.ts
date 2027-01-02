@@ -12,10 +12,13 @@ import {
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
   buildReportKeyboard,
+  buildUnhideCommentKeyboard,
+  buildViralPostAlertKeyboard,
   formatDigestMessage,
   formatIncomingCommentHtml,
   formatQueueListMessage,
   formatReplyAssistHtml,
+  formatViralPostAlertHtml,
   isTextOnlyProduct,
   nextDiscussionMode,
 } from './formatters.js';
@@ -109,6 +112,9 @@ describe('formatters & sanitization', () => {
       auto_fill_morning_slots: true,
       comment_check_interval_hours: 2,
       comment_lookback_days: 7,
+      viral_alert_enabled: true,
+      viral_views_threshold: 100,
+      viral_replies_threshold: 5,
       watermark_text: '',
       accent_color: '#EE4D2D',
       no_discount_badge: 'REKOMENDASI',
@@ -349,40 +355,94 @@ describe('formatters & sanitization', () => {
       },
     });
     expect(cmtHtml).toContain('Komentar Baru (#7)');
+    expect(cmtHtml).toContain('🔥 TANYA LINK/HARGA');
     expect(cmtHtml).toContain('🛍️ Produk');
 
+    const nestedCmt = {
+      id: 8,
+      comment_id: 'th_cmt_8',
+      root_post_id: 'th_root_1',
+      queue_item_id: 42,
+      parent_comment_id: 'th_reply_owner',
+      author_username: 'budi',
+      comment_text: 'Tahan 5 jam kak!',
+      comment_permalink: null,
+      comment_timestamp: null,
+      ai_draft_reply: 'Wah lumayan awet banget ya!',
+      status: 'pending' as const,
+      notified_at: null,
+      replied_at: null,
+      reply_post_id: null,
+      last_error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
     const nestedCmtHtml = formatIncomingCommentHtml(
-      {
-        id: 8,
-        comment_id: 'th_cmt_8',
-        root_post_id: 'th_root_1',
-        queue_item_id: 42,
-        parent_comment_id: 'th_reply_owner',
-        author_username: 'budi',
-        comment_text: 'Tahan 5 jam kak!',
-        comment_permalink: null,
-        comment_timestamp: null,
-        ai_draft_reply: 'Wah lumayan awet banget ya!',
-        status: 'pending',
-        notified_at: null,
-        replied_at: null,
-        reply_post_id: null,
-        last_error: null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
+      nestedCmt,
       { author: 'Kita (Chackout Hemat)', isOwner: true, text: 'Baterainya tahan berapa jam kak?' },
     );
+    expect(nestedCmtHtml).toContain('💬 NGOBROL');
     expect(nestedCmtHtml).toContain('↩️ <i>Membalas Kita (Chackout Hemat): "Baterainya tahan berapa jam kak?"</i>');
     expect(cmtHtml).toContain('@pembeli_pintar');
     expect(cmtHtml).toContain('&lt;3');
-    const cmtKb = JSON.stringify(
-      buildIncomingCommentKeyboard({ id: 7 } as never).inline_keyboard,
+
+    // Top-level comment with link in draft shows Unlink + Hide buttons
+    const topLevelWithLinkKb = JSON.stringify(
+      buildIncomingCommentKeyboard({
+        id: 7,
+        root_post_id: 'th_root_1',
+        parent_comment_id: null,
+        ai_draft_reply: 'Ini linknya kak https://s.shopee.co.id/abc',
+      } as never).inline_keyboard,
     );
-    expect(cmtKb).toContain('cmt:send:7');
-    expect(cmtKb).toContain('cmt:regen:7');
-    expect(cmtKb).toContain('cmt:edit:7');
-    expect(cmtKb).toContain('cmt:ignore:7');
+    expect(topLevelWithLinkKb).toContain('cmt:send:7');
+    expect(topLevelWithLinkKb).toContain('cmt:regen:7');
+    expect(topLevelWithLinkKb).toContain('cmt:edit:7');
+    expect(topLevelWithLinkKb).toContain('cmt:unlink:7');
+    expect(topLevelWithLinkKb).toContain('cmt:hide:7');
+    expect(topLevelWithLinkKb).toContain('cmt:ignore:7');
+
+    // Nested sub-reply without link shows + Link Produk and omits Hide (Meta only allows hiding top-level replies)
+    const nestedKb = JSON.stringify(buildIncomingCommentKeyboard(nestedCmt).inline_keyboard);
+    expect(nestedKb).toContain('cmt:addlink:8');
+    expect(nestedKb).not.toContain('cmt:hide:8');
+
+    // Unhide button works for undo after hiding
+    expect(JSON.stringify(buildUnhideCommentKeyboard(7).inline_keyboard)).toContain('cmt:unhide:7');
+
+    // Verify Viral Post Alert card & keyboard
+    const viralAlertHtml = formatViralPostAlertHtml(
+      {
+        id: 55,
+        queue_item_id: 99,
+        platform: 'threads',
+        post_type: 'discussion',
+        status: 'success',
+        post_id: 'th_viral_99',
+        reply_id: null,
+        post_url: 'https://www.threads.com/@checkouthemat/post/viral99',
+        banner_style: 'B',
+        link_mode: 'reply',
+        caption_style: 'santai',
+        use_topic_tag: false,
+        error_message: null,
+        metrics: { views: 155, likes: 3, replies: 14 },
+        metrics_updated_at: new Date().toISOString(),
+        posted_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+        queue_items: { product_name: 'Spill: Peralatan Dapur Hemat' },
+      },
+      { views: 155, likes: 3, replies: 14 },
+      settings,
+    );
+    expect(viralAlertHtml).toContain('Post Lagi Ramai! (#99)');
+    expect(viralAlertHtml).toContain('155');
+    expect(viralAlertHtml).toContain('14');
+    const viralKb = JSON.stringify(
+      buildViralPostAlertKeyboard({ queue_item_id: 99 } as never).inline_keyboard,
+    );
+    expect(viralKb).toContain('viral:link:99');
+    expect(viralKb).toContain('viral:part2:99');
 
     const repKb = JSON.stringify(buildReportKeyboard(14).inline_keyboard);
     expect(repKb).toContain('✓ 14 Hari');

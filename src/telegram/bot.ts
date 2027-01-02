@@ -18,7 +18,11 @@ import {
   getIncomingCommentById,
   updateIncomingComment,
 } from '../db/comments.repo.js';
-import { replyToThreadsComment } from '../publishers/threads.publisher.js';
+import { getThreadsSuccessLogByQueueItemId } from '../db/logs.repo.js';
+import {
+  manageThreadsReplyVisibility,
+  replyToThreadsComment,
+} from '../publishers/threads.publisher.js';
 import {
   DEFAULT_MAX_COMMENT_NOTIFS_PER_CYCLE,
   deliverPendingCommentsToTelegram,
@@ -77,6 +81,8 @@ import {
   buildQueueKeyboard,
   buildReplyAssistKeyboard,
   buildReportKeyboard,
+  buildUnhideCommentKeyboard,
+  buildViralSoftSellPreviewKeyboard,
   discussionModeToCaptionStyle,
   escapeHtml,
   formatHelpMessage,
@@ -84,6 +90,7 @@ import {
   formatQueueListMessage,
   formatReplyAssistHtml,
   formatTemplateMessage,
+  formatViralSoftSellPreviewHtml,
   getDiscussionModeFromItem,
   getReplyPhotoCount,
   isTextOnlyProduct,
@@ -152,6 +159,33 @@ type PendingInputState =
       expiresAt: number;
     }
   | {
+      kind: 'comment_add_link';
+      commentDbId: number;
+      previewChatId: number;
+      previewMessageId: number;
+      promptMessageId: number;
+      expiresAt: number;
+    }
+  | {
+      kind: 'viral_softsell_link';
+      queueItemId: number;
+      targetPostId: string;
+      postTitle: string;
+      postUrl: string | null;
+      existingShopeeUrl: string | null;
+      storyParts: string[];
+      promptMessageId: number;
+      expiresAt: number;
+    }
+  | {
+      kind: 'viral_softsell_edit';
+      sessionKey: string;
+      previewChatId: number;
+      previewMessageId: number;
+      promptMessageId: number;
+      expiresAt: number;
+    }
+  | {
       kind: 'discussion_reply_photo';
       draftId: number;
       previewChatId: number;
@@ -171,6 +205,18 @@ interface ReplyAssistSession {
   expiresAt: number;
 }
 
+interface ViralSoftSellSession {
+  queueItemId: number;
+  targetPostId: string;
+  postTitle: string;
+  postUrl: string | null;
+  storyParts: string[];
+  productHint?: string;
+  shopeeUrl: string;
+  replyText: string;
+  expiresAt: number;
+}
+
 interface MediaGroupBuffer {
   chatId: number;
   userId: number;
@@ -187,6 +233,21 @@ const mediaGroups = new Map<string, MediaGroupBuffer>();
 const discussionTrendCursors = new Map<string, number>();
 const draftSeenIdeas = new Map<number, string[]>();
 const replyAssistSessions = new Map<string, ReplyAssistSession>();
+const viralSoftSellSessions = new Map<string, ViralSoftSellSession>();
+
+function pruneViralSoftSellSessions(): void {
+  const now = Date.now();
+  for (const [key, sess] of viralSoftSellSessions.entries()) {
+    if (sess.expiresAt <= now) {
+      viralSoftSellSessions.delete(key);
+    }
+  }
+  while (viralSoftSellSessions.size > 15) {
+    const oldestKey = viralSoftSellSessions.keys().next().value;
+    if (!oldestKey) break;
+    viralSoftSellSessions.delete(oldestKey);
+  }
+}
 
 function pruneReplyAssistSessions(): void {
   const now = Date.now();
@@ -1676,6 +1737,170 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
+      if (activeInput.kind === 'comment_add_link') {
+        try {
+          const shopeeUrl = extractShopeeUrl(text);
+          if (!shopeeUrl) {
+            await ctx.reply(
+              '⚠️ Link Shopee belum terdeteksi. Kirim link Shopee (contoh: <code>https://s.shopee.co.id/xxxx</code>) atau tekan Batal.',
+              { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+            );
+            return;
+          }
+
+          const comment = await getIncomingCommentById(activeInput.commentDbId);
+          if (!comment || comment.status !== 'pending') {
+            pendingInputs.delete(userId);
+            await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+            await ctx.reply('⚠️ Komentar sudah diproses atau tidak ditemukan.');
+            return;
+          }
+
+          const hint = text.replaceAll(shopeeUrl, '').trim() || undefined;
+          const history = await resolveCommentConversationHistory(comment);
+          const parentTurn = history.length > 0 ? history[history.length - 1] : null;
+          const updated = await generateAndSaveCommentDraft(
+            comment,
+            comment.ai_draft_reply ? [comment.ai_draft_reply] : undefined,
+            history,
+            { forceLinkUrl: shopeeUrl, forceLinkHint: hint },
+          );
+
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+
+          await ctx.api
+            .editMessageText(
+              activeInput.previewChatId,
+              activeInput.previewMessageId,
+              formatIncomingCommentHtml(updated, parentTurn),
+              {
+                parse_mode: 'HTML',
+                link_preview_options: { is_disabled: true },
+                reply_markup: buildIncomingCommentKeyboard(updated),
+              },
+            )
+            .catch(() => {});
+
+          await ctx.reply(
+            `🔗 Link produk berhasil diselipkan ke draf balasan <b>#${updated.id}</b>! Cek preview di atas lalu klik <b>✅ Kirim Balasan</b>.`,
+            { parse_mode: 'HTML' },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(`❌ Gagal merangkai draf dengan link:\n<code>${escapeHtml(msg)}</code>`, {
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+
+      if (activeInput.kind === 'viral_softsell_link') {
+        try {
+          const trimmed = text.trim();
+          const useExisting =
+            Boolean(activeInput.existingShopeeUrl) &&
+            /^(?:pakai|pake|ya|lanjut)$/i.test(trimmed);
+          const shopeeUrl = useExisting
+            ? activeInput.existingShopeeUrl
+            : extractShopeeUrl(trimmed);
+
+          if (!shopeeUrl) {
+            await ctx.reply(
+              '⚠️ Link Shopee belum terdeteksi. Kirim link Shopee (contoh: <code>https://s.shopee.co.id/xxxx</code> + opsional nama produk) atau tekan Batal.',
+              { parse_mode: 'HTML', reply_markup: buildCancelInputKeyboard() },
+            );
+            return;
+          }
+
+          const productHint = useExisting
+            ? activeInput.postTitle
+            : trimmed.replaceAll(shopeeUrl, '').trim() || activeInput.postTitle;
+
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+
+          const wait = await ctx.reply('✍️ Merangkai reply soft-sell yg natural via AI…');
+          const replyText = await generateSoftSellReply({
+            storyParts: activeInput.storyParts,
+            productHint,
+            shopeeUrl,
+          });
+
+          pruneViralSoftSellSessions();
+          const sessionKey = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+          viralSoftSellSessions.set(sessionKey, {
+            queueItemId: activeInput.queueItemId,
+            targetPostId: activeInput.targetPostId,
+            postTitle: activeInput.postTitle,
+            postUrl: activeInput.postUrl,
+            storyParts: activeInput.storyParts,
+            productHint,
+            shopeeUrl,
+            replyText,
+            expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+          });
+
+          await ctx.api.editMessageText(
+            ctx.chat.id,
+            wait.message_id,
+            formatViralSoftSellPreviewHtml(
+              activeInput.queueItemId,
+              activeInput.postTitle,
+              replyText,
+              activeInput.postUrl,
+            ),
+            {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildViralSoftSellPreviewKeyboard(sessionKey),
+            },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await ctx.reply(`❌ Gagal merangkai reply soft-sell:\n<code>${escapeHtml(msg)}</code>`, {
+            parse_mode: 'HTML',
+          });
+        }
+        return;
+      }
+
+      if (activeInput.kind === 'viral_softsell_edit') {
+        const sess = viralSoftSellSessions.get(activeInput.sessionKey);
+        if (!sess) {
+          pendingInputs.delete(userId);
+          await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+          await ctx.reply('⚠️ Sesi preview reply sudah kedaluwarsa. Tap tombol di notif post ramai lagi.');
+          return;
+        }
+        const nextText = text.trim().slice(0, 495);
+        if (!nextText) {
+          await ctx.reply('⚠️ Teks reply tidak boleh kosong. Ketik ulang atau tekan Batal.', {
+            reply_markup: buildCancelInputKeyboard(),
+          });
+          return;
+        }
+        sess.replyText = nextText;
+        pendingInputs.delete(userId);
+        await ctx.api.deleteMessage(ctx.chat.id, activeInput.promptMessageId).catch(() => {});
+        await ctx.api
+          .editMessageText(
+            activeInput.previewChatId,
+            activeInput.previewMessageId,
+            formatViralSoftSellPreviewHtml(sess.queueItemId, sess.postTitle, sess.replyText, sess.postUrl),
+            {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildViralSoftSellPreviewKeyboard(activeInput.sessionKey),
+            },
+          )
+          .catch(() => {});
+        await ctx.reply('✅ Teks reply soft-sell diperbarui! Klik <b>✅ Kirim Reply ke Threads</b> di atas jika sudah oke.', {
+          parse_mode: 'HTML',
+        });
+        return;
+      }
+
       if (activeInput.kind === 'setting') {
         try {
           const settings = await getSettings();
@@ -1711,6 +1936,21 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
               await updateSettings({ comment_lookback_days: Number(text) });
               scheduleChanged = true;
               break;
+            case 'viral_thresholds': {
+              const nums = text
+                .split(/[\s,/]+/)
+                .map((s) => Number(s.trim()))
+                .filter((n) => Number.isFinite(n));
+              if (nums.length !== 2 || !Number.isInteger(nums[0]) || !Number.isInteger(nums[1])) {
+                throw new Error('Format harus 2 angka bulat: views, replies (contoh: 100, 5)');
+              }
+              await updateSettings({
+                viral_views_threshold: nums[0],
+                viral_replies_threshold: nums[1],
+              });
+              scheduleChanged = true;
+              break;
+            }
             case 'accent_color':
               await updateSettings({ accent_color: text.toUpperCase() });
               break;
@@ -2285,7 +2525,7 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
         return;
       }
 
-      // 1a2. Incoming Threads comment actions (cmt:more, cmt:send:<id>, cmt:regen:<id>, cmt:edit:<id>, cmt:ignore:<id>)
+      // 1a2. Incoming Threads comment actions (cmt:more, cmt:send, cmt:regen, cmt:edit, cmt:addlink, cmt:unlink, cmt:hide, cmt:unhide, cmt:ignore)
       if (data.startsWith('cmt:')) {
         const [, cmtAction, cmtIdStr] = data.split(':');
 
@@ -2313,6 +2553,37 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await ctx.answerCallbackQuery({ text: 'Komentar tidak ditemukan.' });
           return;
         }
+
+        // Unhide operates on comments currently in 'hidden' status
+        if (cmtAction === 'unhide') {
+          if (comment.status !== 'hidden') {
+            await ctx.answerCallbackQuery({
+              text: `Komentar #${cmtId} tidak dalam status tersembunyi.`,
+              show_alert: true,
+            });
+            return;
+          }
+          await ctx.answerCallbackQuery({ text: '👁 Menampilkan kembali komentar di Threads…' });
+          try {
+            await manageThreadsReplyVisibility(comment.comment_id, false);
+            const restored = await updateIncomingComment(cmtId, { status: 'pending', last_error: null });
+            const history = await resolveCommentConversationHistory(restored);
+            const parentTurn = history.length > 0 ? history[history.length - 1] : null;
+            await ctx.editMessageText(formatIncomingCommentHtml(restored, parentTurn), {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildIncomingCommentKeyboard(restored),
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await ctx.reply(
+              `❌ Gagal menampilkan ulang komentar #${cmtId}:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+          return;
+        }
+
         if (comment.status !== 'pending') {
           await ctx.answerCallbackQuery({
             text: `Komentar #${cmtId} sudah berstatus "${comment.status}".`,
@@ -2328,6 +2599,92 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             `❌ <i>Komentar #${cmtId} dari @${escapeHtml(comment.author_username || 'netizen')} diabaikan.</i>`,
             { parse_mode: 'HTML' },
           );
+          return;
+        }
+
+        if (cmtAction === 'hide') {
+          await ctx.answerCallbackQuery({ text: '🙈 Menyembunyikan komentar di Threads…' });
+          try {
+            await manageThreadsReplyVisibility(comment.comment_id, true);
+            await updateIncomingComment(cmtId, { status: 'hidden', last_error: null });
+            await ctx.editMessageText(
+              `🙈 <b>Komentar #${cmtId}</b> dari <b>@${escapeHtml(comment.author_username || 'netizen')}</b> berhasil disembunyikan di Threads.`,
+              {
+                parse_mode: 'HTML',
+                reply_markup: buildUnhideCommentKeyboard(cmtId),
+              },
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await updateIncomingComment(cmtId, { last_error: msg }).catch(() => {});
+            await ctx.reply(
+              `❌ Gagal menyembunyikan komentar #${cmtId} di Threads:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+          return;
+        }
+
+        if (cmtAction === 'addlink') {
+          const postShopeeUrl = comment.queue_items?.shopee_url?.trim() || '';
+          if (postShopeeUrl) {
+            await ctx.answerCallbackQuery({ text: '🔗 Menyelipkan link produk ke draf balasan…' });
+            const history = await resolveCommentConversationHistory(comment);
+            const parentTurn = history.length > 0 ? history[history.length - 1] : null;
+            const updated = await generateAndSaveCommentDraft(
+              comment,
+              comment.ai_draft_reply ? [comment.ai_draft_reply] : undefined,
+              history,
+              { forceLinkUrl: postShopeeUrl },
+            );
+            await ctx.editMessageText(formatIncomingCommentHtml(updated, parentTurn), {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildIncomingCommentKeyboard(updated),
+            });
+            return;
+          }
+
+          if (!chatId || !messageId) return;
+          await ctx.answerCallbackQuery();
+          const prev = pendingInputs.get(userId);
+          if (prev) {
+            await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+          }
+          const sent = await ctx.api.sendMessage(
+            chatId,
+            `🔗 <b>Selipkan Link Produk ke Balasan #${comment.id}</b>\nPost ini belum punya link Shopee. Kirim link Shopee (+ opsional nama/catatan produk singkat) yg mau diselipkan:\n\nContoh: <code>https://s.shopee.co.id/xxxx kipas mini awet</code>`,
+            {
+              parse_mode: 'HTML',
+              reply_markup: buildCancelInputKeyboard(),
+            },
+          );
+          pendingInputs.set(userId, {
+            kind: 'comment_add_link',
+            commentDbId: comment.id,
+            previewChatId: chatId,
+            previewMessageId: messageId,
+            promptMessageId: sent.message_id,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return;
+        }
+
+        if (cmtAction === 'unlink') {
+          await ctx.answerCallbackQuery({ text: '🔗 Melepas link dari draf balasan…' });
+          const history = await resolveCommentConversationHistory(comment);
+          const parentTurn = history.length > 0 ? history[history.length - 1] : null;
+          const updated = await generateAndSaveCommentDraft(
+            comment,
+            comment.ai_draft_reply ? [comment.ai_draft_reply] : undefined,
+            history,
+            { forceNoLink: true },
+          );
+          await ctx.editMessageText(formatIncomingCommentHtml(updated, parentTurn), {
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+            reply_markup: buildIncomingCommentKeyboard(updated),
+          });
           return;
         }
 
@@ -2406,6 +2763,227 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
             await updateIncomingComment(comment.id, { last_error: msg }).catch(() => {});
             await ctx.reply(
               `❌ Gagal kirim balasan komentar #${comment.id}:\n<code>${escapeHtml(msg)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+          return;
+        }
+      }
+
+      // 1a3. Viral Post Alert actions (viral:link:<queueItemId>, viral:part2:<queueItemId>)
+      if (data.startsWith('viral:')) {
+        const [, vAction, qIdStr] = data.split(':');
+        const qId = Number(qIdStr);
+        if (!chatId || !Number.isInteger(qId) || qId <= 0) {
+          await ctx.answerCallbackQuery({ text: 'ID post tidak valid.' });
+          return;
+        }
+
+        if (vAction === 'link') {
+          const [log, qi] = await Promise.all([
+            getThreadsSuccessLogByQueueItemId(qId),
+            getQueueItemById(qId),
+          ]);
+          if (!log?.post_id) {
+            await ctx.answerCallbackQuery({
+              text: `Post Threads #${qId} tidak ditemukan di riwayat log.`,
+              show_alert: true,
+            });
+            return;
+          }
+          await ctx.answerCallbackQuery();
+          const prev = pendingInputs.get(userId);
+          if (prev) {
+            await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+          }
+          const postTitle = qi?.product_name || log.queue_items?.product_name || `Post #${qId}`;
+          const caption = qi?.caption_threads || log.queue_items?.caption_threads || postTitle;
+          const extraReplies = qi?.thread_replies ?? log.queue_items?.thread_replies ?? [];
+          const storyParts = [caption, ...extraReplies].filter((s) => Boolean(s && s.trim()));
+          const existingShopeeUrl = qi?.shopee_url?.trim() || log.queue_items?.shopee_url?.trim() || null;
+
+          const existingHint = existingShopeeUrl
+            ? `\n\n<i>Post ini sudah punya link tersimpan — ketik <code>pakai</code> untuk pakai link yg ada, atau kirim link Shopee baru.</i>`
+            : '';
+
+          const sent = await ctx.api.sendMessage(
+            chatId,
+            `🔗 <b>Tambah Reply Soft-Sell di Post Ramai #${qId}</b>\n📌 ${escapeHtml(postTitle.slice(0, 65))}\n\nKirim link Shopee (+ opsional nama/catatan produk) untuk dibuatkan reply soft-sell yg natural:\nContoh: <code>https://s.shopee.co.id/xxxx rak dapur minimalis</code>${existingHint}`,
+            {
+              parse_mode: 'HTML',
+              reply_markup: buildCancelInputKeyboard(),
+            },
+          );
+          pendingInputs.set(userId, {
+            kind: 'viral_softsell_link',
+            queueItemId: qId,
+            targetPostId: log.post_id,
+            postTitle,
+            postUrl: log.post_url ?? null,
+            existingShopeeUrl,
+            storyParts: storyParts.length > 0 ? storyParts : [postTitle],
+            promptMessageId: sent.message_id,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return;
+        }
+
+        if (vAction === 'part2') {
+          const original = await getQueueItemById(qId);
+          if (!original) {
+            await ctx.answerCallbackQuery({ text: `Data post #${qId} tidak ditemukan.`, show_alert: true });
+            return;
+          }
+          await ctx.answerCallbackQuery({ text: '✨ Merangkai draft Part 2 dari topik ramai…' });
+          const wait = await ctx.api.sendMessage(
+            chatId,
+            `✨ Sedang membuat draft lanjutan (Part 2) dari topik ramai <b>#${qId}</b>…`,
+            { parse_mode: 'HTML' },
+          );
+          try {
+            const settings = await getSettings();
+            const mode: DiscussionMode =
+              original.post_type === 'discussion' ? getDiscussionModeFromItem(original) : 'obrolan';
+            const cleanTopic = original.product_name
+              .replace(/^(?:Diskusi|Spill|Cerita):\s*/i, '')
+              .trim();
+            const part2Topic = `Part 2 / lanjutan dari topik yg lagi ramai: ${cleanTopic}`;
+            const captions = await generateDiscussionPost({
+              topic: part2Topic,
+              mode,
+              avoidPrevious: [original.caption_threads],
+              settings,
+            });
+
+            const prefix = mode === 'cerita' ? 'Cerita' : mode === 'spill' ? 'Spill' : 'Diskusi';
+            const draft = await createQueueDraft({
+              telegram_user_id: userId,
+              telegram_chat_id: chatId,
+              post_type: 'discussion',
+              shopee_url: '',
+              product_name: `${prefix}: ${cleanTopic.slice(0, 48)} (Part 2)`,
+              original_price: null,
+              promo_price: null,
+              discount_percent: null,
+              category: original.category ?? (mode === 'cerita' ? 'Utas Cerita' : mode === 'spill' ? 'Spill Rekomendasi' : 'Diskusi'),
+              topic_tag: captions.topicTag,
+              source_image_path: '',
+              banner_image_path: '',
+              banner_public_url: '',
+              extra_image_paths: [],
+              extra_image_public_urls: [],
+              caption_threads: captions.threads,
+              caption_x: captions.x,
+              thread_replies: captions.replies ?? [],
+              banner_style: settings.default_banner_style,
+              link_mode: settings.default_link_mode,
+              caption_style: discussionModeToCaptionStyle(mode),
+              use_topic_tag: false,
+            });
+            draftSeenIdeas.set(draft.id, [original.caption_threads, captions.threads]);
+
+            await ctx.api.editMessageText(chatId, wait.message_id, buildDiscussionPreviewHtml(draft), {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildDiscussionKeyboard(draft),
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await ctx.api
+              .editMessageText(
+                chatId,
+                wait.message_id,
+                `❌ Gagal membuat draft Part 2:\n<code>${escapeHtml(msg)}</code>`,
+                { parse_mode: 'HTML' },
+              )
+              .catch(() => {});
+          }
+          return;
+        }
+      }
+
+      // 1a4. Viral Soft-Sell Reply Preview actions (vsoft:send|regen|edit|cancel:<sessionKey>)
+      if (data.startsWith('vsoft:')) {
+        const [, vsAction, sessionKey] = data.split(':');
+        const sess = viralSoftSellSessions.get(sessionKey);
+        if (!sess) {
+          await ctx.answerCallbackQuery({
+            text: 'Sesi preview reply sudah kedaluwarsa. Tap tombol di notif post ramai lagi.',
+            show_alert: true,
+          });
+          return;
+        }
+
+        if (vsAction === 'cancel') {
+          viralSoftSellSessions.delete(sessionKey);
+          await ctx.answerCallbackQuery({ text: '❌ Reply soft-sell dibatalkan.' });
+          await ctx.editMessageText('❌ <i>Reply soft-sell dibatalkan.</i>', { parse_mode: 'HTML' });
+          return;
+        }
+
+        if (vsAction === 'regen') {
+          await ctx.answerCallbackQuery({ text: '🔄 Merangkai variasi teks baru…' });
+          const nextReply = await generateSoftSellReply({
+            storyParts: sess.storyParts,
+            productHint: sess.productHint,
+            shopeeUrl: sess.shopeeUrl,
+          });
+          sess.replyText = nextReply;
+          await ctx.editMessageText(
+            formatViralSoftSellPreviewHtml(sess.queueItemId, sess.postTitle, sess.replyText, sess.postUrl),
+            {
+              parse_mode: 'HTML',
+              link_preview_options: { is_disabled: true },
+              reply_markup: buildViralSoftSellPreviewKeyboard(sessionKey),
+            },
+          );
+          return;
+        }
+
+        if (vsAction === 'edit' && chatId && messageId) {
+          await ctx.answerCallbackQuery();
+          const prev = pendingInputs.get(userId);
+          if (prev) {
+            await ctx.api.deleteMessage(chatId, prev.promptMessageId).catch(() => {});
+          }
+          const sent = await ctx.api.sendMessage(
+            chatId,
+            `✏️ <b>Edit Reply Soft-Sell untuk Post #${sess.queueItemId}</b>\nKetik teks reply lengkap (termasuk link Shopee-nya, maks 495 karakter):`,
+            {
+              parse_mode: 'HTML',
+              reply_markup: buildCancelInputKeyboard(),
+            },
+          );
+          pendingInputs.set(userId, {
+            kind: 'viral_softsell_edit',
+            sessionKey,
+            previewChatId: chatId,
+            previewMessageId: messageId,
+            promptMessageId: sent.message_id,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return;
+        }
+
+        if (vsAction === 'send') {
+          await ctx.answerCallbackQuery({ text: '📤 Mengirim reply soft-sell ke Threads…' });
+          try {
+            const sent = await replyToThreadsComment(sess.targetPostId, sess.replyText);
+            viralSoftSellSessions.delete(sessionKey);
+            const linkHtml = sent.permalink
+              ? `\n🔗 <a href="${escapeHtml(sent.permalink)}">Lihat Reply di Threads</a>`
+              : '';
+            await ctx.editMessageText(
+              `✅ <b>Reply Soft-Sell Terkirim ke Post #${sess.queueItemId}!</b>${linkHtml}\n\n<pre>${escapeHtml(sess.replyText)}</pre>`,
+              {
+                parse_mode: 'HTML',
+                link_preview_options: { is_disabled: true },
+              },
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await ctx.reply(
+              `❌ Gagal mengirim reply soft-sell ke Post #${sess.queueItemId}:\n<code>${escapeHtml(msg)}</code>`,
               { parse_mode: 'HTML' },
             );
           }
@@ -2763,6 +3341,18 @@ export function createTelegramBot(onSettingsChanged: () => Promise<void>): Bot {
           await onSettingsChanged();
           await ctx.answerCallbackQuery({
             text: hours > 0 ? `💬 Cek Komentar → tiap ${hours} jam` : '💬 Cek Komentar otomatis → OFF',
+          });
+          await editMenuView('schedule');
+          return;
+        }
+
+        if (subAction === 'viral_toggle') {
+          const cur = await getSettings();
+          const next = cur.viral_alert_enabled === false;
+          await updateSettings({ viral_alert_enabled: next });
+          await onSettingsChanged();
+          await ctx.answerCallbackQuery({
+            text: `🔥 Notif Post Ramai → ${next ? 'ON' : 'OFF'}`,
           });
           await editMenuView('schedule');
           return;

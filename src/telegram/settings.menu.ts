@@ -48,6 +48,7 @@ export type SettingInputField =
   | 'timezone'
   | 'jitter'
   | 'comment_days'
+  | 'viral_thresholds'
   | 'accent_color'
   | 'no_discount_badge'
   | 'prompt_santai'
@@ -104,6 +105,12 @@ export function renderSettingsMenu(
       cmtInterval > 0
         ? `Tiap ${cmtInterval} jam (${cmtDays} hari terakhir, tenang 23:00–07:00)`
         : 'OFF (manual via /komen saja)';
+    const viralOn = settings.viral_alert_enabled !== false;
+    const viralViews = settings.viral_views_threshold ?? 100;
+    const viralReplies = settings.viral_replies_threshold ?? 5;
+    const viralLabel = viralOn
+      ? `ON (≥${viralViews} views atau ≥${viralReplies} replies)`
+      : 'OFF';
 
     const html = [
       '⏰ <b>Pengaturan Jadwal &amp; Timezone</b>',
@@ -114,6 +121,7 @@ export function renderSettingsMenu(
       `• Report Harian: <b>${escapeHtml(settings.report_time)}</b>`,
       `• Random Jitter: <b>±${settings.schedule_jitter_minutes} menit</b>`,
       `• Monitor Komentar: <b>${escapeHtml(cmtLabel)}</b>`,
+      `• Notif Post Ramai: <b>${escapeHtml(viralLabel)}</b>`,
       '',
       '<i>Pilih preset 1× tap atau klik Edit untuk ubah jam (cron otomatis reload).</i>',
     ].join('\n');
@@ -141,6 +149,9 @@ export function renderSettingsMenu(
       .text('✏️ Report', 'set:input:report_time')
       .row()
       .text(`✏️ Rentang Komen (${cmtDays}h)`, 'set:input:comment_days')
+      .text(`🔥 Post Ramai: ${viralOn ? 'ON' : 'OFF'}`, 'set:viral_toggle')
+      .row()
+      .text(`✏️ Ambang Ramai (${viralViews}v/${viralReplies}r)`, 'set:input:viral_thresholds')
       .row()
       .text('⬅️ Kembali', 'set:view:main')
       .text('❌ Tutup', 'ui:close');
@@ -307,13 +318,17 @@ export function renderSettingsMenu(
   const cmtInterval = settings.comment_check_interval_hours ?? 2;
   const cmtDays = settings.comment_lookback_days ?? 7;
   const cmtSummary = cmtInterval > 0 ? `Tiap ${cmtInterval}j (${cmtDays}h, tenang 23–07)` : 'OFF';
+  const viralOn = settings.viral_alert_enabled !== false;
+  const viralSummary = viralOn
+    ? `ON (≥${settings.viral_views_threshold ?? 100}v / ≥${settings.viral_replies_threshold ?? 5}r)`
+    : 'OFF';
 
   const html = [
     '⚙️ <b>Pengaturan Bot</b>',
     '',
     `⏰ <b>Jadwal:</b> ${escapeHtml(settings.post_times.join(', '))} (<i>${escapeHtml(shortTzLabel(settings.timezone))}</i>, jitter ±${settings.schedule_jitter_minutes}m)`,
     `🌅 <b>Digest / Report:</b> ${escapeHtml(settings.digest_time)} / ${escapeHtml(settings.report_time)}`,
-    `💬 <b>Cek Komentar:</b> ${escapeHtml(cmtSummary)}`,
+    `💬 <b>Cek Komentar:</b> ${escapeHtml(cmtSummary)} | 🔥 <b>Post Ramai:</b> ${escapeHtml(viralSummary)}`,
     `🎨 <b>Default:</b> Gaya <b>${settings.default_banner_style}</b> (${bannerStyleName(settings.default_banner_style)}) | Link: <b>${linkModeShortLabel(settings.default_link_mode)}</b> | Caption: <b>${settings.default_caption_style}</b> | Tag: <b>${settings.default_use_topic_tag ? 'ON' : 'OFF'}</b> | Mix: <b>${settings.smart_queue_mixing !== false ? 'ON' : 'OFF'}</b> | Auto-Fill: <b>${settings.auto_fill_morning_slots !== false ? 'ON' : 'OFF'}</b>`,
     `🎯 <b>Banner:</b> Warna <code>${escapeHtml(settings.accent_color)}</code> | Non-diskon: <b>${escapeHtml(settings.no_discount_badge)}</b>`,
     '',
@@ -371,6 +386,12 @@ export function getSettingInputPrompt(field: SettingInputField): {
       return {
         promptHtml:
           '💬 <b>Ubah Rentang Hari Scan Komentar</b>\nKetik angka bulat antara <code>1</code> sampai <code>30</code> hari terakhir (default <code>7</code>).\nContoh: <code>7</code> atau <code>14</code>',
+        returnView: 'schedule',
+      };
+    case 'viral_thresholds':
+      return {
+        promptHtml:
+          '🔥 <b>Ubah Ambang Notif Post Ramai</b>\nKetik 2 angka dipisah koma: <code>views, replies</code>.\nNotif muncul jika post menembus salah satu angka ini dalam 72 jam.\nContoh: <code>100, 5</code> atau <code>250, 10</code>',
         returnView: 'schedule',
       };
     case 'accent_color':

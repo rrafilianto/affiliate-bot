@@ -939,6 +939,8 @@ export interface GenerateIncomingCommentReplyInput {
   promoPrice?: number | null;
   discountPercent?: number | null;
   shopeeUrl?: string | null;
+  forceIncludeLink?: boolean;
+  forceLinkHint?: string;
   conversationHistory?: CommentHistoryTurn[];
   commenterUsername: string;
   commentText: string;
@@ -970,6 +972,39 @@ export function isLikelyAskingForLink(commentText: string): boolean {
   if (containsExternalUrl(trimmed)) return false;
   if (SELF_SHARING_LINK_RE.test(trimmed)) return false;
   return EXPLICIT_LINK_REQUEST_RE.test(trimmed);
+}
+
+export type CommentCategory = 'lead' | 'chat' | 'promo';
+
+export interface CommentClassification {
+  category: CommentCategory;
+  priority: 1 | 2 | 3;
+  badge: string;
+}
+
+/**
+ * Classifies an incoming Threads comment so high-intent buyer inquiries jump to the top
+ * of /komen notifications while affiliate self-promo comments are clearly labeled.
+ */
+export function classifyIncomingComment(commentText: string): CommentClassification {
+  if (containsExternalUrl(commentText)) {
+    return { category: 'promo', priority: 3, badge: '🔗 NITIP LINK' };
+  }
+  if (isLikelyAskingForLink(commentText)) {
+    return { category: 'lead', priority: 1, badge: '🔥 TANYA LINK/HARGA' };
+  }
+  return { category: 'chat', priority: 2, badge: '💬 NGOBROL' };
+}
+
+/**
+ * Meta Threads `POST /{reply_id}/manage_reply?hide=true` only applies to top-level replies
+ * directly beneath our root post (not deeply nested sub-replies).
+ */
+export function isTopLevelThreadsComment(comment: {
+  parent_comment_id: string | null;
+  root_post_id: string;
+}): boolean {
+  return !comment.parent_comment_id || comment.parent_comment_id === comment.root_post_id;
 }
 
 export function parseIncomingCommentDraftResponse(
@@ -1021,12 +1056,15 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
   userPrompt: string;
   allowLinkOffer: boolean;
   shouldIncludeLink: boolean;
+  forceLinkMode: boolean;
 } {
   const hasShopeeUrl = Boolean(input.shopeeUrl?.trim());
+  const forceLinkMode = Boolean(input.forceIncludeLink && hasShopeeUrl);
   const commenterSharedUrl = containsExternalUrl(input.commentText);
-  // Hard guardrail: NEVER offer our product link if the post has none or if the commenter posted an external URL
-  const allowLinkOffer = hasShopeeUrl && !commenterSharedUrl;
-  const shouldIncludeLink = allowLinkOffer && isLikelyAskingForLink(input.commentText);
+  // Hard guardrail: NEVER auto-offer our link if post has none or commenter dropped an external URL,
+  // unless the user explicitly clicked "+ Link Produk" (forceLinkMode).
+  const allowLinkOffer = forceLinkMode || (hasShopeeUrl && !commenterSharedUrl);
+  const shouldIncludeLink = forceLinkMode || (allowLinkOffer && isLikelyAskingForLink(input.commentText));
 
   const avoidList = (input.avoidPrevious ?? [])
     .map((s) => s.replace(/\s+/g, ' ').trim())
@@ -1044,17 +1082,23 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
       'Konteks post ini adalah UTAS CERITA BERSAMBUNG (4 bagian). Pahami keseluruhan alur cerita dari Bagian 1 sampai akhir, lalu balas dengan empatik, hangat, dan nyambung dengan bagian cerita yang sedang ditanggapi komentator.',
   };
 
-  const linkInstruction = allowLinkOffer
+  const linkInstruction = forceLinkMode
     ? [
-        '- Post kita memiliki link produk Shopee, TETAPI kamu wajib menilai niat komentator lewat field "include_link":',
-        '  • Set "include_link": true HANYA jika komentator secara eksplisit meminta link, menanyakan tempat beli/toko/etalase, atau menanyakan harga/cara order produk yang kita bahas (dan kita belum mengirim linknya di riwayat percakapan sebelumnya). Jika true, akhiri balasan dengan kalimat pengantar halus seperti "cek langsung di sini ya 👇" TANPA menulis URL sendiri.',
-        '  • Set "include_link": false jika komentator hanya nimbrung santai, berbagi pengalaman/cerita pribadi (meski menyebut kata "beli", "harga", "toko", atau "Shopee"), ikut merekomendasikan/spill produk lain, menitip promo sendiri, mengucapkan terima kasih, atau komentar umum. Jika false, JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL.',
-        '- Kembalikan HANYA JSON valid dengan format persis: { "include_link": true/false, "reply": "teks balasan tanpa URL" }',
-      ].join('\n')
-    : [
-        '- JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).',
+        '- Pemilik akun secara sengaja ingin MENYELIPKAN LINK PRODUK Shopee di akhir balasan ini.',
+        '- Tulis balasan ramah yg nyambung dgn komentarnya lalu selipkan rekomendasi produk secara super halus & natural (seperti teman berbagi info, BUKAN iklan hard-sell), diakhiri kalimat pengantar singkat seperti "bisa cek di sini ya kak 👇" TANPA menulis URL sendiri.',
         '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
-      ].join('\n');
+      ].join('\n')
+    : allowLinkOffer
+      ? [
+          '- Post kita memiliki link produk Shopee, TETAPI kamu wajib menilai niat komentator lewat field "include_link":',
+          '  • Set "include_link": true HANYA jika komentator secara eksplisit meminta link, menanyakan tempat beli/toko/etalase, atau menanyakan harga/cara order produk yang kita bahas (dan kita belum mengirim linknya di riwayat percakapan sebelumnya). Jika true, akhiri balasan dengan kalimat pengantar halus seperti "cek langsung di sini ya 👇" TANPA menulis URL sendiri.',
+          '  • Set "include_link": false jika komentator hanya nimbrung santai, berbagi pengalaman/cerita pribadi (meski menyebut kata "beli", "harga", "toko", atau "Shopee"), ikut merekomendasikan/spill produk lain, menitip promo sendiri, mengucapkan terima kasih, atau komentar umum. Jika false, JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL.',
+          '- Kembalikan HANYA JSON valid dengan format persis: { "include_link": true/false, "reply": "teks balasan tanpa URL" }',
+        ].join('\n')
+      : [
+          '- JANGAN jualan, JANGAN tawarkan link, dan JANGAN tulis URL/link. Fokus merespons komentar dengan hangat, natural, dan mendorong obrolan berlanjut (membantu engagement Threads).',
+          '- Kembalikan teks balasan langsung tanpa tanda kutip dan tanpa JSON.',
+        ].join('\n');
 
   const hasHistory = Boolean(input.conversationHistory && input.conversationHistory.length > 0);
   const systemPrompt = [
@@ -1133,6 +1177,13 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
     `"${input.commentText.slice(0, 500)}"`,
   );
 
+  if (forceLinkMode && input.forceLinkHint?.trim()) {
+    userLines.push(
+      '',
+      `Catatan produk yg ingin diselipkan di balasan: ${input.forceLinkHint.trim().slice(0, 200)}`,
+    );
+  }
+
   if (avoidList.length > 0) {
     userLines.push(
       '',
@@ -1146,6 +1197,7 @@ export function buildIncomingCommentReplyPrompts(input: GenerateIncomingCommentR
     userPrompt: userLines.join('\n'),
     allowLinkOffer,
     shouldIncludeLink,
+    forceLinkMode,
   };
 }
 
@@ -1158,14 +1210,14 @@ export async function generateIncomingCommentReplyDraft(
 ): Promise<string> {
   const env = getEnv();
   const client = getAIClient();
-  const { systemPrompt, userPrompt, allowLinkOffer, shouldIncludeLink } =
+  const { systemPrompt, userPrompt, allowLinkOffer, shouldIncludeLink, forceLinkMode } =
     buildIncomingCommentReplyPrompts(input);
 
   try {
     const res = await client.chat.completions.create({
       model: env.NINEROUTER_CAPTION_MODEL,
       temperature: 0.9,
-      max_tokens: allowLinkOffer ? 260 : 180,
+      max_tokens: allowLinkOffer && !forceLinkMode ? 260 : 180,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -1173,9 +1225,11 @@ export async function generateIncomingCommentReplyDraft(
     });
 
     const rawContent = res.choices[0]?.message?.content ?? '';
-    const parsed = parseIncomingCommentDraftResponse(rawContent, allowLinkOffer, shouldIncludeLink);
+    const parsed = forceLinkMode
+      ? { reply: rawContent.replace(/^["'`]+|["'`]+$/g, '').trim(), includeLink: true }
+      : parseIncomingCommentDraftResponse(rawContent, allowLinkOffer, shouldIncludeLink);
     let body = humanizeIndonesianThreadsReply(parsed.reply, input.commenterUsername);
-    const finalIncludeLink = allowLinkOffer && parsed.includeLink;
+    const finalIncludeLink = forceLinkMode || (allowLinkOffer && parsed.includeLink);
 
     if (!body) {
       body = finalIncludeLink

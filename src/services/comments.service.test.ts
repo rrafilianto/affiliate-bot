@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildCommentConversationChain,
+  classifyIncomingComment,
   filterNewExternalReplies,
+  isTopLevelThreadsComment,
   isWithinQuietHours,
+  sortIncomingCommentsByPriority,
   syncIncomingComments,
   type SyncCommentsDeps,
 } from './comments.service.js';
@@ -33,6 +36,9 @@ function makeSettings(overrides?: Partial<BotSettings>): BotSettings {
     auto_fill_morning_slots: true,
     comment_check_interval_hours: 2,
     comment_lookback_days: 7,
+    viral_alert_enabled: true,
+    viral_views_threshold: 100,
+    viral_replies_threshold: 5,
     watermark_text: '',
     accent_color: '#EE4D2D',
     no_discount_badge: 'REKOMENDASI',
@@ -427,5 +433,72 @@ describe('comments.service', () => {
     expect(humanizeIndonesianThreadsText(stiffPost)).toBe(
       'Kalo kamu udah lama mencari alat dapur yg beneran awet, aku pake ini karna gak cepat rusak.\n\nLink di sini: https://s.shopee.co.id/SudahYangTidak',
     );
+  });
+
+  it('classifies incoming comments, sorts leads before chats and promo link droppers, and supports forced product link injection', () => {
+    expect(classifyIncomingComment('Kak spill linknya dong berapaan?')).toEqual({
+      category: 'lead',
+      priority: 1,
+      badge: '🔥 TANYA LINK/HARGA',
+    });
+    expect(classifyIncomingComment('Setuju banget sih, aku juga suka yg praktis')).toEqual({
+      category: 'chat',
+      priority: 2,
+      badge: '💬 NGOBROL',
+    });
+    expect(classifyIncomingComment('Cek murah banget https://s.shopee.co.id/abc123')).toEqual({
+      category: 'promo',
+      priority: 3,
+      badge: '🔗 NITIP LINK',
+    });
+
+    const mk = (id: number, text: string, parentId: string | null = null): IncomingComment => ({
+      id,
+      comment_id: `c_${id}`,
+      root_post_id: 'root_1',
+      queue_item_id: 1,
+      parent_comment_id: parentId,
+      author_username: `u${id}`,
+      comment_text: text,
+      comment_permalink: null,
+      comment_timestamp: `2027-01-02T01:0${id}:00Z`,
+      ai_draft_reply: null,
+      status: 'pending',
+      notified_at: null,
+      replied_at: null,
+      reply_post_id: null,
+      last_error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    const sorted = sortIncomingCommentsByPriority([
+      mk(1, 'Cek promo aku https://s.shopee.co.id/promo1'),
+      mk(2, 'Wah relate banget kak!'),
+      mk(3, 'Spill linknya mana kak?'),
+      mk(4, 'Beli dimana kak?'),
+    ]);
+    expect(sorted.map((c) => c.id)).toEqual([3, 4, 2, 1]);
+
+    // Top-level vs nested reply detection for Meta hide API
+    expect(isTopLevelThreadsComment(mk(1, 'hi', null))).toBe(true);
+    expect(isTopLevelThreadsComment(mk(2, 'hi', 'root_1'))).toBe(true);
+    expect(isTopLevelThreadsComment(mk(3, 'hi', 'c_1'))).toBe(false);
+
+    // Explicit forceIncludeLink overrides guardrail when user clicks "+ Link Produk"
+    const forced = buildIncomingCommentReplyPrompts({
+      postTitle: 'Diskusi: Dapur Hemat',
+      postKind: 'obrolan',
+      postCaption: 'Alat dapur andalan kalian apa?',
+      shopeeUrl: 'https://s.shopee.co.id/our-product',
+      forceIncludeLink: true,
+      forceLinkHint: 'chopper mini awet',
+      commenterUsername: 'dina',
+      commentText: 'Wah aku lagi cari alat masak praktis nih!',
+    });
+    expect(forced.forceLinkMode).toBe(true);
+    expect(forced.allowLinkOffer).toBe(true);
+    expect(forced.shouldIncludeLink).toBe(true);
+    expect(forced.userPrompt).toContain('chopper mini awet');
   });
 });
